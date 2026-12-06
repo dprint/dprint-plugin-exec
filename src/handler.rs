@@ -26,6 +26,7 @@ use dprint_core::plugins::FormatResult;
 use dprint_core::plugins::HostFormatRequest;
 use dprint_core::plugins::PluginInfo;
 use dprint_core::plugins::PluginResolveConfigurationResult;
+use dprint_core::plugins::ProcessPluginInfo;
 use handlebars::Handlebars;
 use serde::Serialize;
 use tokio::sync::OnceCell;
@@ -70,23 +71,29 @@ pub struct ExecHandler {
 impl AsyncPluginHandler for ExecHandler {
   type Configuration = Configuration;
 
-  fn plugin_info(&self) -> PluginInfo {
+  fn plugin_info(&self) -> ProcessPluginInfo {
     let name = env!("CARGO_PKG_NAME").to_string();
     let version = env!("CARGO_PKG_VERSION").to_string();
-    PluginInfo {
-      name: name.clone(),
-      version: version.clone(),
-      config_key: "exec".to_string(),
-      help_url: "https://dprint.dev/plugins/exec".to_string(),
-      config_schema_url: format!(
-        "https://plugins.dprint.dev/dprint/{}/{}/schema.json",
-        name, version
-      ),
-      update_url: Some(format!(
-        "https://plugins.dprint.dev/dprint/{}/latest.json",
-        name
-      )),
-      supports_range_formatting: Some(false),
+    ProcessPluginInfo {
+      info: PluginInfo {
+        name: name.clone(),
+        version: version.clone(),
+        config_key: "exec".to_string(),
+        help_url: "https://dprint.dev/plugins/exec".to_string(),
+        config_schema_url: format!(
+          "https://plugins.dprint.dev/dprint/{}/{}/schema.json",
+          name, version
+        ),
+        update_url: Some(format!(
+          "https://plugins.dprint.dev/dprint/{}/latest.json",
+          name
+        )),
+        supports_range_formatting: false,
+        // the commands could format differently each time
+        skip_stable_format: false,
+      },
+      // the configuration has the commands to run, so other plugins can't change it
+      allow_plugin_override_config: false,
     }
   }
 

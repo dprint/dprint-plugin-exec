@@ -100,6 +100,17 @@
                 "type": "string"
               }
             }]
+          },
+          "cacheKeyFiles": {
+            "description": "Paths (relative to the command's cwd) to files used to automatically compute a cache key. This allows automatic invalidation of dprint's incremental cache when any of these files are changed.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "setupCommand": {
+            "description": "Command to run a single time before this command formats its first file (ex. to install a toolchain). It runs in the command's cwd, is not subject to the timeout, and does not support command templates.",
+            "type": "string"
           }
         },
         "required": [

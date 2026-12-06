@@ -9,7 +9,6 @@ use dprint_core::configuration::get_nullable_vec;
 use dprint_core::configuration::get_unknown_property_diagnostics;
 use dprint_core::configuration::get_value;
 use globset::GlobMatcher;
-use handlebars::Handlebars;
 use serde::Serialize;
 use serde::Serializer;
 use sha2::Digest;
@@ -17,6 +16,9 @@ use sha2::Sha256;
 use std::fs::read_to_string;
 use std::path::Path;
 use std::path::PathBuf;
+
+use crate::handler::TemplateVariables;
+use crate::handler::create_handlebars;
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -219,16 +221,17 @@ fn parse_command_obj(
   }
 
   {
-    let mut handlebars = Handlebars::new();
-    handlebars.set_strict_mode(true);
+    // render with placeholder values so unknown variables are reported here
+    // rather than failing every format
+    let handlebars = create_handlebars();
+    let vars = TemplateVariables::default();
     for arg in command.iter().skip(1) {
-      if let Err(e) = handlebars.register_template_string("tmp", arg) {
+      if let Err(e) = handlebars.render_template(arg, &vars) {
         diagnostics.push(ConfigurationDiagnostic {
           property_name: "command".to_string(),
           message: format!("Invalid template: {}", e),
         });
       }
-      handlebars.unregister_template("tmp");
     }
   }
 
@@ -706,6 +709,39 @@ mod tests {
         message: "Expected to find a command name.".to_string(),
       }],
     );
+  }
+
+  #[test]
+  fn unknown_template_variable() {
+    let unresolved_config = parse_config(json!({
+      "commands": [{
+        "command": "formatter {{filepath}}",
+        "exts": ["txt"],
+      }],
+    }));
+    let result = Configuration::resolve(unresolved_config, &Default::default());
+    assert_eq!(result.diagnostics.len(), 1);
+    assert_eq!(result.diagnostics[0].property_name, "commands[0].command");
+    assert!(
+      result.diagnostics[0]
+        .message
+        .starts_with("Invalid template: "),
+      "{}",
+      result.diagnostics[0].message
+    );
+    assert!(!result.config.is_valid);
+  }
+
+  #[test]
+  fn known_template_variables() {
+    let unresolved_config = parse_config(json!({
+      "commands": [{
+        "command": "formatter {{file_path}} {{file_path_with_ext}} {{ext}} {{line_width}} --tabs={{use_tabs}} {{indent_width}} {{cwd}} {{timeout}}",
+        "exts": ["txt"],
+      }],
+    }));
+    let result = Configuration::resolve(unresolved_config, &Default::default());
+    assert_eq!(result.diagnostics, vec![]);
   }
 
   #[track_caller]

@@ -27,7 +27,6 @@ use dprint_core::plugins::HostFormatRequest;
 use dprint_core::plugins::PluginInfo;
 use dprint_core::plugins::PluginResolveConfigurationResult;
 use handlebars::Handlebars;
-use serde::Deserialize;
 use serde::Serialize;
 use tokio::sync::OnceCell;
 use tokio::sync::oneshot;
@@ -188,7 +187,7 @@ pub async fn format_bytes(
     }
 
     // format here
-    let args = maybe_substitute_variables(&file_path, &real_file_path, &config, command);
+    let args = maybe_substitute_variables(&file_path, &real_file_path, &config, command)?;
 
     let mut child = ChildKillOnDrop(
       Command::new(&command.executable)
@@ -515,24 +514,8 @@ fn maybe_substitute_variables(
   real_file_path: &Path,
   config: &Configuration,
   command: &CommandConfiguration,
-) -> Vec<String> {
-  let mut handlebars = Handlebars::new();
-  handlebars.set_strict_mode(true);
-  // the arguments are given to the command as is rather than put in html
-  handlebars.register_escape_fn(handlebars::no_escape);
-
-  #[derive(Clone, Serialize, Deserialize)]
-  struct TemplateVariables {
-    file_path: String,
-    file_path_with_ext: String,
-    ext: String,
-    line_width: u32,
-    use_tabs: bool,
-    indent_width: u8,
-    cwd: String,
-    timeout: u32,
-  }
-
+) -> Result<Vec<String>, FormatError> {
+  let handlebars = create_handlebars();
   let vars = TemplateVariables {
     file_path: real_file_path.to_string_lossy().to_string(),
     file_path_with_ext: file_path.to_string_lossy().to_string(),
@@ -549,14 +532,35 @@ fn maybe_substitute_variables(
     timeout: config.timeout,
   };
 
-  let mut c_args = vec![];
+  let mut c_args = Vec::with_capacity(command.args.len());
   for arg in &command.args {
     let formatted = handlebars
       .render_template(arg, &vars)
-      .unwrap_or_else(|err| panic!("Cannot format: {}\n\n{}", arg, err));
+      .map_err(|err| FormatError::new(format!("Cannot format: {}\n\n{}", arg, err)))?;
     c_args.push(formatted);
   }
-  c_args
+  Ok(c_args)
+}
+
+/// The variables that can be used in a command's arguments.
+#[derive(Default, Serialize)]
+pub(crate) struct TemplateVariables {
+  file_path: String,
+  file_path_with_ext: String,
+  ext: String,
+  line_width: u32,
+  use_tabs: bool,
+  indent_width: u8,
+  cwd: String,
+  timeout: u32,
+}
+
+pub(crate) fn create_handlebars() -> Handlebars<'static> {
+  let mut handlebars = Handlebars::new();
+  handlebars.set_strict_mode(true);
+  // the arguments are given to the command as is rather than put in html
+  handlebars.register_escape_fn(handlebars::no_escape);
+  handlebars
 }
 
 #[cfg(test)]
@@ -648,12 +652,29 @@ mod test {
     let config = Configuration::resolve(unresolved_config, &Default::default()).config;
     let file_path = std::path::Path::new("dir/a&b's \"<file>\"=.txt");
     assert_eq!(
-      maybe_substitute_variables(file_path, file_path, &config, &config.commands[0]),
+      maybe_substitute_variables(file_path, file_path, &config, &config.commands[0]).unwrap(),
       vec![
         "dir/a&b's \"<file>\"=.txt".to_string(),
         "dir/a&b's \"<file>\"=.txt".to_string(),
       ]
     );
+  }
+
+  #[test]
+  fn should_error_instead_of_panic_for_unknown_variable() {
+    let unresolved_config = r#"{
+      "commands": [{
+        "command": "formatter {{filepath}}",
+        "exts": ["txt"]
+      }]
+    }"#;
+    let unresolved_config = serde_json::from_str(unresolved_config).unwrap();
+    let config = Configuration::resolve(unresolved_config, &Default::default()).config;
+    let file_path = std::path::Path::new("file.txt");
+    let err = maybe_substitute_variables(file_path, file_path, &config, &config.commands[0])
+      .unwrap_err()
+      .to_string();
+    assert!(err.starts_with("Cannot format: {{filepath}}"), "{}", err);
   }
 
   #[test]

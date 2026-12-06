@@ -50,7 +50,7 @@
         "type": "object",
         "properties": {
           "command": {
-            "description": "The commmand to execute to format with.",
+            "description": "The command to execute to format with.",
             "type": "string"
           },
           "exts": {
@@ -61,9 +61,9 @@
             }, {
               "description": "File extensions to use this command for.",
               "type": "array",
-              "items": [{
+              "items": {
                 "type": "string"
-              }]
+              }
             }]
           },
           "fileNames": {
@@ -74,9 +74,9 @@
             }, {
               "description": "File names to format with this command. Useful for filenames without extensions",
               "type": "array",
-              "items": [{
+              "items": {
                 "type": "string"
-              }]
+              }
             }]
           },
           "stdin": {

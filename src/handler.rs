@@ -362,15 +362,13 @@ async fn handle_child_exit_status(
   if exit_status.success() {
     return Ok(ok_text);
   }
-  Err(FormatError::new(format!(
-    "Child process exited with code {}: {}",
-    exit_status.code().unwrap(),
-    String::from_utf8_lossy(
-      &err_rx
-        .await
-        .expect("Could not propagate error message from child process")
-    )
-  )))
+  let stderr = err_rx.await.unwrap_or_default();
+  let stderr = String::from_utf8_lossy(&stderr);
+  Err(FormatError::new(match exit_status.code() {
+    Some(code) => format!("Child process exited with code {}: {}", code, stderr),
+    // no exit code when the process was terminated by a signal on unix
+    None => format!("Child process exited with {}: {}", exit_status, stderr),
+  }))
 }
 
 fn timeout_err(config: &Configuration) -> FormatError {
@@ -738,6 +736,40 @@ mod test {
         "Perhaps dprint-plugin-exec has been misconfigured?"
       )
     )
+  }
+
+  #[tokio::test]
+  async fn should_error_with_exit_code() {
+    let err_text = format_with_command("deno eval Deno.exit(3)").await;
+    assert_eq!(err_text, "Child process exited with code 3: ");
+  }
+
+  #[cfg(unix)]
+  #[tokio::test]
+  async fn should_error_when_terminated_by_signal() {
+    let err_text = format_with_command("sh -c \"kill -9 $$\"").await;
+    assert_eq!(err_text, "Child process exited with signal: 9 (SIGKILL): ");
+  }
+
+  async fn format_with_command(command: &str) -> String {
+    let unresolved_config = serde_json::json!({
+      "commands": [{
+        "command": command,
+        "stdin": false,
+        "exts": ["txt"]
+      }]
+    });
+    let unresolved_config = serde_json::from_value(unresolved_config).unwrap();
+    let config = Configuration::resolve(unresolved_config, &Default::default()).config;
+    let result = format_bytes(
+      PathBuf::from("path.txt"),
+      b"text".to_vec(),
+      Arc::new(config),
+      Arc::new(NullCancellationToken),
+      &SetupState::default(),
+    )
+    .await;
+    result.err().unwrap().to_string()
   }
 
   #[tokio::test]

@@ -206,7 +206,7 @@ pub async fn format_bytes(
 
     // capturing stdout
     let (out_tx, out_rx) = oneshot::channel();
-    let mut handles = Vec::with_capacity(2);
+    let mut handles = Vec::with_capacity(3);
     if let Some(stdout) = child.stdout.take() {
       handles.push(dprint_core::async_runtime::spawn_blocking(|| {
         read_stream_lines(stdout, out_tx)
@@ -226,7 +226,8 @@ pub async fn format_bytes(
       }));
     }
 
-    // write file text into child's stdin
+    // write file text into child's stdin while waiting on the child so that
+    // the write is covered by the timeout and cancellation
     if command.stdin {
       let mut stdin = child
         .stdin
@@ -237,12 +238,18 @@ pub async fn format_bytes(
           )
         })?;
       let file_bytes = file_bytes.into_owned();
-      dprint_core::async_runtime::spawn_blocking(move || {
-        stdin.write_all(&file_bytes).map_err(|err| {
-          FormatError::new(format!("Cannot write into the command's stdin. {}", err))
-        })
-      })
-      .await??;
+      handles.push(dprint_core::async_runtime::spawn_blocking(move || {
+        match stdin.write_all(&file_bytes) {
+          Ok(()) => Ok(()),
+          // the command exited or closed its stdin without reading all of it,
+          // so let its exit status decide the result
+          Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+          Err(err) => Err(FormatError::new(format!(
+            "Cannot write into the command's stdin. {}",
+            err
+          ))),
+        }
+      }));
     }
 
     let child_completed = dprint_core::async_runtime::spawn_blocking(move || match child.wait() {
@@ -565,6 +572,7 @@ pub(crate) fn create_handlebars() -> Handlebars<'static> {
 mod test {
   use std::path::PathBuf;
   use std::sync::Arc;
+  use std::time::Duration;
 
   use dprint_core::plugins::NullCancellationToken;
 
@@ -751,19 +759,63 @@ mod test {
     assert_eq!(err_text, "Child process exited with signal: 9 (SIGKILL): ");
   }
 
+  #[tokio::test]
+  async fn should_time_out_when_command_does_not_read_stdin() {
+    let start = std::time::Instant::now();
+    let err_text = format_err(
+      serde_json::json!({
+        "timeout": 1,
+        "commands": [{
+          "command": "deno eval \"setTimeout(() => {}, 4000)\"",
+          "exts": ["txt"]
+        }]
+      }),
+      // larger than the pipe buffer so the write can't complete
+      vec![b'a'; 4 * 1024 * 1024],
+    )
+    .await;
+    assert_eq!(
+      err_text,
+      "Child process has not returned a result within 1 seconds."
+    );
+    assert!(start.elapsed() < Duration::from_secs(3));
+  }
+
+  #[tokio::test]
+  async fn should_error_with_exit_code_when_command_does_not_read_stdin() {
+    let err_text = format_err(
+      serde_json::json!({
+        "commands": [{
+          "command": "deno eval Deno.exit(3)",
+          "exts": ["txt"]
+        }]
+      }),
+      vec![b'a'; 4 * 1024 * 1024],
+    )
+    .await;
+    assert_eq!(err_text, "Child process exited with code 3: ");
+  }
+
   async fn format_with_command(command: &str) -> String {
-    let unresolved_config = serde_json::json!({
-      "commands": [{
-        "command": command,
-        "stdin": false,
-        "exts": ["txt"]
-      }]
-    });
+    format_err(
+      serde_json::json!({
+        "commands": [{
+          "command": command,
+          "stdin": false,
+          "exts": ["txt"]
+        }]
+      }),
+      b"text".to_vec(),
+    )
+    .await
+  }
+
+  async fn format_err(unresolved_config: serde_json::Value, file_bytes: Vec<u8>) -> String {
     let unresolved_config = serde_json::from_value(unresolved_config).unwrap();
     let config = Configuration::resolve(unresolved_config, &Default::default()).config;
     let result = format_bytes(
       PathBuf::from("path.txt"),
-      b"text".to_vec(),
+      file_bytes,
       Arc::new(config),
       Arc::new(NullCancellationToken),
       &SetupState::default(),

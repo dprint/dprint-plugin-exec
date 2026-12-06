@@ -517,18 +517,18 @@ fn maybe_substitute_variables(
 ) -> Result<Vec<String>, FormatError> {
   let handlebars = create_handlebars();
   let vars = TemplateVariables {
-    file_path: real_file_path.to_string_lossy().to_string(),
-    file_path_with_ext: file_path.to_string_lossy().to_string(),
+    file_path: real_file_path.to_string_lossy(),
+    file_path_with_ext: file_path.to_string_lossy(),
     // the extension comes from the path dprint provided because that
     // has the extension of a file dprint matched by its shebang
     ext: file_path
       .extension()
-      .map(|ext| ext.to_string_lossy().to_string())
+      .map(|ext| ext.to_string_lossy())
       .unwrap_or_default(),
     line_width: config.line_width,
     use_tabs: config.use_tabs,
     indent_width: config.indent_width,
-    cwd: command.cwd.to_string_lossy().to_string(),
+    cwd: command.cwd.to_string_lossy(),
     timeout: config.timeout,
   };
 
@@ -544,14 +544,14 @@ fn maybe_substitute_variables(
 
 /// The variables that can be used in a command's arguments.
 #[derive(Default, Serialize)]
-pub(crate) struct TemplateVariables {
-  file_path: String,
-  file_path_with_ext: String,
-  ext: String,
+pub(crate) struct TemplateVariables<'a> {
+  file_path: Cow<'a, str>,
+  file_path_with_ext: Cow<'a, str>,
+  ext: Cow<'a, str>,
   line_width: u32,
   use_tabs: bool,
   indent_width: u8,
-  cwd: String,
+  cwd: Cow<'a, str>,
   timeout: u32,
 }
 

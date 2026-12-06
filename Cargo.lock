@@ -215,9 +215,9 @@ dependencies = [
 
 [[package]]
 name = "dprint-core"
-version = "0.75.2"
+version = "0.80.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "41d1b3e059b1b7519ef780acfa054650c095c7a6550e48f5da3a6f3ade945f6b"
+checksum = "d2f754bd9edd6f4dd4dad4aba759ea7b47379895043fa394aa71164fb6a784f3"
 dependencies = [
  "async-trait",
  "bumpalo",

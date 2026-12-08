@@ -2,8 +2,6 @@
   "indentWidth": 2,
   "lineWidth": 100,
   "rustfmt": {
-    "max_width": 100,
-    "tab_spaces": 2,
     "edition": "2024",
     "imports_granularity": "item"
   },

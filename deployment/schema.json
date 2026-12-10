@@ -19,7 +19,81 @@
     ],
     "configKey": "exec",
     "fileExtensions": [],
-    "configExcludes": []
+    "configExcludes": [],
+    "defaultConfig": {
+      "cwd": "${configDir}"
+    },
+    "configItems": [
+      {
+        "match": {
+          "fileExtensions": [
+            "c",
+            "cc",
+            "cpp",
+            "cxx",
+            "h",
+            "hpp",
+            "hxx",
+            "m",
+            "mm"
+          ]
+        },
+        "config": {
+          "commands": [
+            {
+              "command": "clang-format",
+              "exts": [
+                "c",
+                "cc",
+                "cpp",
+                "cxx",
+                "h",
+                "hpp",
+                "hxx",
+                "m",
+                "mm"
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "match": {
+          "fileExtensions": [
+            "sh",
+            "bash"
+          ]
+        },
+        "config": {
+          "commands": [
+            {
+              "command": "shfmt",
+              "exts": [
+                "sh",
+                "bash"
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "match": {
+          "fileExtensions": [
+            "zig"
+          ]
+        },
+        "config": {
+          "commands": [
+            {
+              "command": "zig fmt --stdin",
+              "exts": [
+                "zig"
+              ]
+            }
+          ]
+        }
+      }
+    ]
   },
   "required": ["commands"],
   "properties": {

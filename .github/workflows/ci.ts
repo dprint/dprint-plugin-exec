@@ -451,9 +451,12 @@ const draftReleaseJob = job("draft_release", {
     },
     getTagVersion,
     {
-      name: "Update Config Schema Version",
-      run:
+      name: "Update Config Schema",
+      run: [
         `sed -i 's/exec\\/0.0.0/exec\\/${getTagVersion.outputs.TAG_VERSION}/' deployment/schema.json`,
+        "# add the overview of the plugin's page on dprint.dev",
+        "jq --rawfile overview deployment/overview.md '. + {\"x-overview\": $overview}' deployment/schema.json > schema.tmp.json && mv schema.tmp.json deployment/schema.json",
+      ],
     },
     {
       name: "Build npm packages",

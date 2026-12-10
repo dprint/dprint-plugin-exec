@@ -452,8 +452,11 @@ jobs:
       - name: Get tag version
         id: get_tag_version
         run: 'echo "TAG_VERSION=${GITHUB_REF/refs\/tags\//}" >> "$GITHUB_OUTPUT"'
-      - name: Update Config Schema Version
-        run: 'sed -i ''s/exec\/0.0.0/exec\/${{ steps.get_tag_version.outputs.TAG_VERSION }}/'' deployment/schema.json'
+      - name: Update Config Schema
+        run: |-
+          sed -i 's/exec\/0.0.0/exec\/${{ steps.get_tag_version.outputs.TAG_VERSION }}/' deployment/schema.json
+          # add the overview of the plugin's page on dprint.dev
+          jq --rawfile overview deployment/overview.md '. + {"x-overview": $overview}' deployment/schema.json > schema.tmp.json && mv schema.tmp.json deployment/schema.json
       - name: Build npm packages
         run: deno run --minimum-dependency-age=0 -A scripts/create_npm_packages.ts
       - name: Create release notes

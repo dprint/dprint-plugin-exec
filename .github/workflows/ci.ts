@@ -453,9 +453,8 @@ const draftReleaseJob = job("draft_release", {
     {
       name: "Update Config Schema",
       run: [
-        `sed -i 's/exec\\/0.0.0/exec\\/${getTagVersion.outputs.TAG_VERSION}/' deployment/schema.json`,
-        "# add the overview of the plugin's page on dprint.dev, with this version in its npm specifier",
-        "jq --rawfile overview deployment/overview.md '(.[\"$id\"] | split(\"/\")[-2]) as $version | . + {\"x-overview\": ($overview | gsub(\"npm:@dprint/exec@x\\\\.x\\\\.x\"; \"npm:@dprint/exec@\\($version)\"))}' deployment/schema.json > schema.tmp.json && mv schema.tmp.json deployment/schema.json",
+        "# set the version of the config schema and add the overview of the plugin's page on dprint.dev",
+        `deno run -A --minimum-dependency-age=0 jsr:@dprint/automation@0.16.0/tasks/release-schema deployment/schema.json ${getTagVersion.outputs.TAG_VERSION} --npm @dprint/exec`,
       ],
     },
     {

@@ -451,9 +451,11 @@ const draftReleaseJob = job("draft_release", {
     },
     getTagVersion,
     {
-      name: "Update Config Schema Version",
-      run:
-        `sed -i 's/exec\\/0.0.0/exec\\/${getTagVersion.outputs.TAG_VERSION}/' deployment/schema.json`,
+      name: "Update Config Schema",
+      run: [
+        "# set the version of the config schema and add the overview of the plugin's page on dprint.dev",
+        `deno run -A --minimum-dependency-age=0 jsr:@dprint/automation@0.16.0/tasks/release-schema deployment/schema.json ${getTagVersion.outputs.TAG_VERSION} --npm @dprint/exec`,
+      ],
     },
     {
       name: "Build npm packages",

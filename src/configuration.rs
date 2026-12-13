@@ -13,7 +13,7 @@ use serde::Serialize;
 use serde::Serializer;
 use sha2::Digest;
 use sha2::Sha256;
-use std::fs::read;
+use std::fs::File;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -261,18 +261,17 @@ fn parse_command_obj(
     if let Some(cache_key_files) = cache_key_files {
       let mut hasher = Sha256::new();
       for file in cache_key_files {
-        // read as bytes since these may be binary files (ex. the formatter's executable)
-        let contents = match read(&file) {
-          Ok(contents) => contents,
-          Err(err) => {
-            diagnostics.push(ConfigurationDiagnostic {
-              property_name: "cacheKeyFiles".to_string(),
-              message: format!("Unable to read file '{}': {}.", file.display(), err),
-            });
-            return (None, diagnostics);
-          }
-        };
-        hasher.update(contents);
+        // streamed into the hasher rather than read into memory, since these may be
+        // large binary files (ex. the formatter's executable)
+        if let Err(err) =
+          File::open(&file).and_then(|mut reader| std::io::copy(&mut reader, &mut hasher))
+        {
+          diagnostics.push(ConfigurationDiagnostic {
+            property_name: "cacheKeyFiles".to_string(),
+            message: format!("Unable to read file '{}': {}.", file.display(), err),
+          });
+          return (None, diagnostics);
+        }
       }
       Some(format!("{:x}", hasher.finalize()))
     } else {

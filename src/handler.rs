@@ -38,11 +38,36 @@ use crate::configuration::CommandConfiguration;
 use crate::configuration::Configuration;
 use crate::configuration::SetupCommand;
 
-struct ChildKillOnDrop(std::process::Child);
+/// A child process that's killed, and then waited on, when it's dropped before
+/// it exits.
+struct ChildKillOnDrop(Option<std::process::Child>);
+
+impl ChildKillOnDrop {
+  fn new(child: std::process::Child) -> Self {
+    Self(Some(child))
+  }
+}
 
 impl Drop for ChildKillOnDrop {
   fn drop(&mut self) {
-    let _ignore = self.0.kill();
+    let Some(mut child) = self.0.take() else {
+      return;
+    };
+    // it was already waited on (the usual case), or it has exited and this
+    // waits on it
+    if let Ok(Some(_)) = child.try_wait() {
+      return;
+    }
+    let _ignore = child.kill();
+    // A killed process has to be waited on or it stays a zombie until the
+    // plugin exits on unix. That's done on a thread of its own rather than
+    // here, which is usually the runtime's thread, because the process may
+    // take a while to exit (ex. in uninterruptible I/O). A blocking task of
+    // the runtime would hold up the plugin's exit then, since the runtime
+    // waits for those when it shuts down.
+    let _ignore = std::thread::Builder::new().spawn(move || {
+      let _ignore = child.wait();
+    });
   }
 }
 
@@ -50,13 +75,14 @@ impl Deref for ChildKillOnDrop {
   type Target = std::process::Child;
 
   fn deref(&self) -> &Self::Target {
-    &self.0
+    // only taken when dropped
+    self.0.as_ref().unwrap()
   }
 }
 
 impl DerefMut for ChildKillOnDrop {
   fn deref_mut(&mut self) -> &mut Self::Target {
-    &mut self.0
+    self.0.as_mut().unwrap()
   }
 }
 
@@ -196,7 +222,7 @@ pub async fn format_bytes(
     // format here
     let args = maybe_substitute_variables(&file_path, &real_file_path, &config, command)?;
 
-    let mut child = ChildKillOnDrop(
+    let mut child = ChildKillOnDrop::new(
       Command::new(&command.executable)
         .current_dir(&command.cwd)
         .stdout(Stdio::piped())
@@ -452,7 +478,7 @@ async fn run_setup_command(
   setup_command: &SetupCommand,
   token: &Arc<dyn CancellationToken>,
 ) -> Result<(), SetupInitError> {
-  let mut child = ChildKillOnDrop(
+  let mut child = ChildKillOnDrop::new(
     Command::new(&setup_command.executable)
       .current_dir(cwd)
       .stdin(Stdio::null())
@@ -770,6 +796,50 @@ mod test {
   async fn should_error_when_terminated_by_signal() {
     let err_text = format_with_command("sh -c \"kill -9 $$\"").await;
     assert_eq!(err_text, "Child process exited with signal: 9 (SIGKILL): ");
+  }
+
+  #[cfg(unix)]
+  #[tokio::test]
+  async fn should_wait_on_command_killed_on_timeout() {
+    let marker = TempMarker::new("killed-pid");
+    let err_text = format_err(
+      serde_json::json!({
+        "timeout": 1,
+        "commands": [{
+          // sleep gets the shell's process id
+          "command": format!("sh -c \"echo $$ > {}; exec sleep 10\"", marker.0.display()),
+          "stdin": false,
+          "exts": ["txt"]
+        }]
+      }),
+      b"text".to_vec(),
+    )
+    .await;
+    assert_eq!(
+      err_text,
+      "Child process has not returned a result within 1 seconds."
+    );
+
+    // a killed process that isn't waited on stays a zombie until this process exits
+    let pid = std::fs::read_to_string(&marker.0).unwrap();
+    let start = std::time::Instant::now();
+    loop {
+      let output = std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", pid.trim()])
+        .output()
+        .unwrap();
+      let state = String::from_utf8_lossy(&output.stdout);
+      if state.trim().is_empty() {
+        break;
+      }
+      assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "process {} is still there with state {}",
+        pid.trim(),
+        state.trim()
+      );
+      tokio::time::sleep(Duration::from_millis(100)).await;
+    }
   }
 
   #[tokio::test]

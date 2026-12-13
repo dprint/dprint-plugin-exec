@@ -268,8 +268,10 @@ pub async fn format_bytes(
       for handle_result in handle_results {
         handle_result??; // surface any errors capturing
       }
-      // The command closed its stdout and stderr, so it's exiting. It's only
-      // moved into a blocking wait now because it can't be killed after that.
+      // The command closed its stdout and stderr, which usually means it's
+      // exiting. It's only moved into a blocking wait now because it can't be
+      // killed after that, so a command that closes both and keeps running
+      // isn't killed on timeout or cancellation.
       let exit_status = dprint_core::async_runtime::spawn_blocking(move || match child.wait() {
         Ok(status) => Ok(status),
         Err(e) => Err(FormatError::new(format!(

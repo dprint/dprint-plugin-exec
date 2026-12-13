@@ -264,7 +264,7 @@ fn parse_command_obj(
         // streamed into the hasher rather than read into memory, since these may be
         // large binary files (ex. the formatter's executable)
         if let Err(err) =
-          File::open(&file).and_then(|mut file| std::io::copy(&mut file, &mut hasher))
+          File::open(&file).and_then(|mut reader| std::io::copy(&mut reader, &mut hasher))
         {
           diagnostics.push(ConfigurationDiagnostic {
             property_name: "cacheKeyFiles".to_string(),

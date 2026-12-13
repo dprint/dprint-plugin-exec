@@ -13,7 +13,6 @@ use serde::Serialize;
 use serde::Serializer;
 use sha2::Digest;
 use sha2::Sha256;
-use std::fs::read_to_string;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -261,7 +260,8 @@ fn parse_command_obj(
     if let Some(cache_key_files) = cache_key_files {
       let mut hasher = Sha256::new();
       for file in cache_key_files {
-        let contents = match read_to_string(&file) {
+        // read as bytes since these may be binary files (ex. the formatter's executable)
+        let contents = match std::fs::read(&file) {
           Ok(contents) => contents,
           Err(err) => {
             diagnostics.push(ConfigurationDiagnostic {
@@ -850,6 +850,26 @@ mod tests {
       assert_eq!(
         config.cache_key,
         "c7b3af761ad02238e72bf5a60c94be2f41eec6637ec3ec1bfa853a3a1fb91225"
+      );
+    }
+
+    #[test]
+    fn command_cache_key_file_not_utf8() {
+      // ex. the formatter's executable or jar
+      let unresolved_config = parse_config(json!({
+        "commands": [{
+          "exts": ["txt"],
+          "command": "1",
+          "cacheKeyFiles": [
+            "./tests/resources/binary.bin"
+          ]
+        }],
+      }));
+      let result = Configuration::resolve(unresolved_config, &Default::default());
+      assert_eq!(result.diagnostics, vec![]);
+      assert_eq!(
+        result.config.cache_key,
+        "b65360d77887fb0e58ca28454666097a5b6dc2d486fd4f924a5ae5917c67a6cd"
       );
     }
 

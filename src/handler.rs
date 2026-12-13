@@ -259,23 +259,27 @@ pub async fn format_bytes(
       }));
     }
 
-    let child_completed = dprint_core::async_runtime::spawn_blocking(move || match child.wait() {
-      Ok(status) => Ok(status),
-      Err(e) => Err(FormatError::new(format!(
-        "Error while waiting for formatter to complete: {}",
-        e
-      ))),
-    });
-
-    let result_future = async {
+    // the child is owned by this future so that it's killed when the future is
+    // dropped on timeout or cancellation
+    let result_future = async move {
       let handles_future = dprint_core::async_runtime::future::join_all(handles);
-      let (output_result, child_rs, handle_results) =
-        tokio::join!(out_rx, child_completed, handles_future);
-      let exit_status = child_rs??;
+      let (output_result, handle_results) = tokio::join!(out_rx, handles_future);
       let output = output_result?;
       for handle_result in handle_results {
         handle_result??; // surface any errors capturing
       }
+      // The command closed its stdout and stderr, which usually means it's
+      // exiting. It's only moved into a blocking wait now because it can't be
+      // killed after that, so a command that closes both and keeps running
+      // isn't killed on timeout or cancellation.
+      let exit_status = dprint_core::async_runtime::spawn_blocking(move || match child.wait() {
+        Ok(status) => Ok(status),
+        Err(e) => Err(FormatError::new(format!(
+          "Error while waiting for formatter to complete: {}",
+          e
+        ))),
+      })
+      .await??;
       Ok::<_, FormatError>((output, exit_status))
     };
 
@@ -581,6 +585,8 @@ mod test {
   use std::sync::Arc;
   use std::time::Duration;
 
+  use dprint_core::async_runtime::LocalBoxFuture;
+  use dprint_core::plugins::CancellationToken;
   use dprint_core::plugins::NullCancellationToken;
 
   use super::SetupState;
@@ -789,6 +795,63 @@ mod test {
   }
 
   #[tokio::test]
+  async fn should_kill_command_on_timeout() {
+    let marker = TempMarker::new("timeout");
+    let err_text = format_err(
+      serde_json::json!({
+        "timeout": 1,
+        "commands": [{
+          "command": marker.command_writing_after_3_seconds(),
+          "exts": ["txt"]
+        }]
+      }),
+      b"text".to_vec(),
+    )
+    .await;
+    assert_eq!(
+      err_text,
+      "Child process has not returned a result within 1 seconds."
+    );
+    marker.assert_not_written_after_4_seconds().await;
+  }
+
+  #[tokio::test]
+  async fn should_kill_command_on_cancellation() {
+    #[derive(Debug)]
+    struct CancelAfterOneSecond;
+
+    impl CancellationToken for CancelAfterOneSecond {
+      fn is_cancelled(&self) -> bool {
+        false
+      }
+
+      fn wait_cancellation(&self) -> LocalBoxFuture<'static, ()> {
+        Box::pin(tokio::time::sleep(Duration::from_secs(1)))
+      }
+    }
+
+    let marker = TempMarker::new("cancellation");
+    let unresolved_config = serde_json::json!({
+      "commands": [{
+        "command": marker.command_writing_after_3_seconds(),
+        "exts": ["txt"]
+      }]
+    });
+    let unresolved_config = serde_json::from_value(unresolved_config).unwrap();
+    let config = Configuration::resolve(unresolved_config, &Default::default()).config;
+    let result = format_bytes(
+      PathBuf::from("path.txt"),
+      b"text".to_vec(),
+      Arc::new(config),
+      Arc::new(CancelAfterOneSecond),
+      &SetupState::default(),
+    )
+    .await;
+    assert!(matches!(result, Ok(None)), "{:?}", result);
+    marker.assert_not_written_after_4_seconds().await;
+  }
+
+  #[tokio::test]
   async fn should_error_with_exit_code_when_command_does_not_read_stdin() {
     let err_text = format_err(
       serde_json::json!({
@@ -829,6 +892,41 @@ mod test {
     )
     .await;
     result.err().unwrap().to_string()
+  }
+
+  /// A file that a command writes after a delay, which shows whether the
+  /// command was still running then.
+  struct TempMarker(PathBuf);
+
+  impl TempMarker {
+    fn new(name: &str) -> Self {
+      let path = std::env::temp_dir().join(format!(
+        "dprint-exec-{}-marker-{}.txt",
+        name,
+        std::process::id()
+      ));
+      let _ = std::fs::remove_file(&path);
+      Self(path)
+    }
+
+    fn command_writing_after_3_seconds(&self) -> String {
+      // forward slashes avoid splitty treating backslashes in Windows paths as escapes
+      format!(
+        "deno eval setTimeout(()=>Deno.writeTextFileSync(Deno.args[0],String(1)),3000) \"{}\"",
+        self.0.to_string_lossy().replace('\\', "/")
+      )
+    }
+
+    async fn assert_not_written_after_4_seconds(&self) {
+      tokio::time::sleep(Duration::from_secs(4)).await;
+      assert!(!self.0.exists(), "the command kept running");
+    }
+  }
+
+  impl Drop for TempMarker {
+    fn drop(&mut self) {
+      let _ = std::fs::remove_file(&self.0);
+    }
   }
 
   #[tokio::test]

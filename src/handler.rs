@@ -10,6 +10,7 @@ use std::process::Command;
 use std::process::ExitStatus;
 use std::process::Stdio;
 use std::rc::Rc;
+use std::rc::Weak;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -432,13 +433,21 @@ fn timeout_err(config: &Configuration) -> FormatError {
 /// being formatted in parallel (see https://github.com/dprint/dprint/issues/1023).
 #[derive(Default, Clone)]
 pub struct SetupState {
-  runs: Rc<RefCell<HashMap<String, SetupCommandRun>>>,
+  runs: Rc<RefCell<SetupRuns>>,
 }
 
-/// A run of a setup command, which all of the files that need it wait for.
-/// It has the message of the error when the command fails, since each of
-/// those files gets the error.
-type SetupCommandRun = Shared<LocalBoxFuture<'static, Result<(), String>>>;
+#[derive(Default)]
+struct SetupRuns {
+  by_key: HashMap<String, SetupCommandRun>,
+  next_id: u64,
+}
+
+/// A run of a setup command, which the files that need it wait for and share
+/// the result of.
+struct SetupCommandRun {
+  id: u64,
+  result: Shared<LocalBoxFuture<'static, Result<(), Arc<FormatError>>>>,
+}
 
 enum SetupRun {
   Completed,
@@ -452,6 +461,7 @@ impl SetupState {
     setup_command: &SetupCommand,
     token: &Arc<dyn CancellationToken>,
   ) -> Result<SetupRun, FormatError> {
+    // a file that's already cancelled doesn't start the setup command
     if token.is_cancelled() {
       return Ok(SetupRun::Cancelled);
     }
@@ -463,38 +473,63 @@ impl SetupState {
       setup_command.executable,
       setup_command.args.join(" ")
     );
-    let run = {
+    let result = {
       let mut runs = self.runs.borrow_mut();
-      match runs.get(&key) {
-        Some(run) => run.clone(),
-        None => {
-          let run = run_setup_command(cwd.to_path_buf(), setup_command.clone())
-            .map(|result| result.map_err(|err| err.to_string()))
-            .boxed_local()
-            .shared();
-          runs.insert(key.clone(), run.clone());
-          run
-        }
-      }
+      let SetupRuns { by_key, next_id } = &mut *runs;
+      let run = by_key.entry(key).or_insert_with(|| {
+        *next_id += 1;
+        SetupCommandRun::start(
+          *next_id,
+          Rc::downgrade(&self.runs),
+          cwd.to_path_buf(),
+          setup_command.clone(),
+        )
+      });
+      run.result.clone()
     };
-    // when formatting is cancelled, the setup command keeps running so that
-    // the next file waits for it rather than running it again
-    let result = tokio::select! {
+    // a cancelled file stops waiting, but the setup command keeps running so
+    // that the next file waits for it rather than running it again
+    tokio::select! {
       biased;
-      _ = token.wait_cancellation() => return Ok(SetupRun::Cancelled),
-      result = run.clone() => result,
-    };
-    match result {
-      Ok(()) => Ok(SetupRun::Completed),
-      Err(message) => {
+      _ = token.wait_cancellation() => Ok(SetupRun::Cancelled),
+      result = result => match result {
+        Ok(()) => Ok(SetupRun::Completed),
+        Err(err) => Err(FormatError::new(err)),
+      },
+    }
+  }
+}
+
+impl SetupCommandRun {
+  /// Starts running the setup command on a task of its own, so that it runs
+  /// to the end, and is waited on, even when every file waiting for it is
+  /// cancelled.
+  fn start(
+    id: u64,
+    runs: Weak<RefCell<SetupRuns>>,
+    cwd: PathBuf,
+    setup_command: SetupCommand,
+  ) -> Self {
+    let task = dprint_core::async_runtime::spawn(async move {
+      let result = run_setup_command(cwd, setup_command)
+        .await
+        .map_err(Arc::new);
+      if result.is_err() {
         // a failure isn't remembered, so the next file runs the setup command
         // again rather than every file failing
-        let mut runs = self.runs.borrow_mut();
-        if runs.get(&key).is_some_and(|current| current.ptr_eq(&run)) {
-          runs.remove(&key);
+        if let Some(runs) = runs.upgrade() {
+          runs.borrow_mut().by_key.retain(|_, run| run.id != id);
         }
-        Err(FormatError::new(message))
       }
+      result
+    });
+    Self {
+      id,
+      // the task only doesn't finish when it panics or the runtime shuts down
+      result: task
+        .map(|result| result.unwrap_or_else(|err| Err(Arc::new(err.into()))))
+        .boxed_local()
+        .shared(),
     }
   }
 }
@@ -623,6 +658,7 @@ mod test {
 
   use dprint_core::async_runtime::LocalBoxFuture;
   use dprint_core::plugins::CancellationToken;
+  use dprint_core::plugins::FormatResult;
   use dprint_core::plugins::NullCancellationToken;
 
   use super::SetupState;
@@ -994,8 +1030,16 @@ mod test {
       ))
     }
 
-    fn command_appending_and_failing(&self) -> String {
-      self.deno_eval("Deno.writeTextFileSync(Deno.args[0],String(1),{append:true});Deno.exit(3)")
+    /// Appends `1` when it starts and fails after the milliseconds.
+    fn command_appending_and_failing_after(&self, millis: u32) -> String {
+      self.deno_eval(&format!(
+        "Deno.writeTextFileSync(Deno.args[0],String(1),{{append:true}});setTimeout(()=>Deno.exit(3),{})",
+        millis
+      ))
+    }
+
+    fn contents(&self) -> String {
+      std::fs::read_to_string(&self.0).unwrap_or_default()
     }
 
     fn deno_eval(&self, code: &str) -> String {
@@ -1029,6 +1073,19 @@ mod test {
 
     fn wait_cancellation(&self) -> LocalBoxFuture<'static, ()> {
       Box::pin(tokio::time::sleep(Duration::from_secs(1)))
+    }
+  }
+
+  #[derive(Debug)]
+  struct AlreadyCancelled;
+
+  impl CancellationToken for AlreadyCancelled {
+    fn is_cancelled(&self) -> bool {
+      true
+    }
+
+    fn wait_cancellation(&self) -> LocalBoxFuture<'static, ()> {
+      Box::pin(std::future::ready(()))
     }
   }
 
@@ -1082,65 +1139,226 @@ mod test {
   #[tokio::test]
   async fn keeps_running_setup_command_when_cancelled() {
     let marker = TempMarker::new("setup-cancellation");
-    let unresolved_config = serde_json::json!({
-      "commands": [{
-        "command": "deno run -A ./tests/fold.ts -w 30",
-        "setupCommand": marker.command_appending_now_and_after_2_seconds(),
-        "exts": ["txt"]
-      }]
-    });
-    let unresolved_config = serde_json::from_value(unresolved_config).unwrap();
-    let config = Arc::new(Configuration::resolve(unresolved_config, &Default::default()).config);
+    let config = setup_config(marker.command_appending_now_and_after_2_seconds());
     let setup_state = SetupState::default();
-    let result = format_bytes(
-      PathBuf::from("a.txt"),
-      b"text".to_vec(),
-      config.clone(),
-      Arc::new(CancelAfterOneSecond),
-      &setup_state,
-    )
-    .await;
+    let result = format_with_setup("a.txt", &config, CancelAfterOneSecond, &setup_state).await;
     assert!(matches!(result, Ok(None)), "{:?}", result);
 
     // the next file waits for the setup command that's still running
-    let result = format_bytes(
-      PathBuf::from("b.txt"),
-      b"text".to_vec(),
-      config,
-      Arc::new(NullCancellationToken),
-      &setup_state,
-    )
-    .await;
+    let result = format_with_setup("b.txt", &config, NullCancellationToken, &setup_state).await;
     assert!(result.is_ok(), "{:?}", result);
-    assert_eq!(std::fs::read_to_string(&marker.0).unwrap(), "12");
+    assert_eq!(marker.contents(), "12");
+  }
+
+  #[tokio::test]
+  async fn shares_setup_command_between_files_formatted_at_once() {
+    let marker = TempMarker::new("setup-concurrent");
+    let config = setup_config(marker.command_appending_now_and_after_2_seconds());
+    let setup_state = SetupState::default();
+    let tasks = ["a.txt", "b.txt", "c.txt"].map(|file_name| {
+      spawn_format_with_setup(file_name, &config, NullCancellationToken, &setup_state)
+    });
+    for task in tasks {
+      let result = task.await.unwrap();
+      assert!(result.is_ok(), "{:?}", result);
+    }
+    assert_eq!(marker.contents(), "12");
+  }
+
+  #[tokio::test]
+  async fn keeps_running_setup_command_for_file_still_waiting_for_it() {
+    let marker = TempMarker::new("setup-cancelled-and-waiting");
+    let config = setup_config(marker.command_appending_now_and_after_2_seconds());
+    let setup_state = SetupState::default();
+    let cancelled = spawn_format_with_setup("a.txt", &config, CancelAfterOneSecond, &setup_state);
+    let waiting = spawn_format_with_setup("b.txt", &config, NullCancellationToken, &setup_state);
+    let result = cancelled.await.unwrap();
+    assert!(matches!(result, Ok(None)), "{:?}", result);
+    let result = waiting.await.unwrap();
+    assert!(result.is_ok(), "{:?}", result);
+    assert_eq!(marker.contents(), "12");
+  }
+
+  #[tokio::test]
+  async fn does_not_start_setup_command_for_cancelled_file() {
+    let marker = TempMarker::new("setup-already-cancelled");
+    let config = setup_config(marker.command_appending_now_and_after_2_seconds());
+    let setup_state = SetupState::default();
+    let result = format_with_setup("a.txt", &config, AlreadyCancelled, &setup_state).await;
+    assert!(matches!(result, Ok(None)), "{:?}", result);
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(marker.contents(), "");
+
+    let result = format_with_setup("b.txt", &config, NullCancellationToken, &setup_state).await;
+    assert!(result.is_ok(), "{:?}", result);
+    assert_eq!(marker.contents(), "12");
   }
 
   #[tokio::test]
   async fn runs_setup_command_again_after_it_fails() {
     let marker = TempMarker::new("setup-failure");
+    let config = setup_config(marker.command_appending_and_failing_after(0));
+    let setup_state = SetupState::default();
+    for file_name in ["a.txt", "b.txt"] {
+      let err_text = format_with_setup(file_name, &config, NullCancellationToken, &setup_state)
+        .await
+        .unwrap_err()
+        .to_string();
+      assert_eq!(err_text, "Setup command 'deno' exited with code 3: ");
+    }
+    assert_eq!(marker.contents(), "11");
+  }
+
+  #[tokio::test]
+  async fn shares_failed_setup_command_between_files_waiting_for_it() {
+    let marker = TempMarker::new("setup-concurrent-failure");
+    let config = setup_config(marker.command_appending_and_failing_after(1000));
+    let setup_state = SetupState::default();
+    let tasks = ["a.txt", "b.txt"].map(|file_name| {
+      spawn_format_with_setup(file_name, &config, NullCancellationToken, &setup_state)
+    });
+    for task in tasks {
+      let err_text = task.await.unwrap().unwrap_err().to_string();
+      assert_eq!(err_text, "Setup command 'deno' exited with code 3: ");
+    }
+    assert_eq!(marker.contents(), "1");
+
+    // the next file runs it again
+    let err_text = format_with_setup("c.txt", &config, NullCancellationToken, &setup_state)
+      .await
+      .unwrap_err()
+      .to_string();
+    assert_eq!(err_text, "Setup command 'deno' exited with code 3: ");
+    assert_eq!(marker.contents(), "11");
+  }
+
+  #[tokio::test]
+  async fn runs_setup_command_again_after_it_fails_with_no_file_waiting_for_it() {
+    let marker = TempMarker::new("setup-unobserved-failure");
+    let config = setup_config(marker.command_appending_and_failing_after(1500));
+    let setup_state = SetupState::default();
+    let result = format_with_setup("a.txt", &config, CancelAfterOneSecond, &setup_state).await;
+    assert!(matches!(result, Ok(None)), "{:?}", result);
+    // it fails while no file waits for it, which forgets it
+    wait_until(|| setup_state.runs.borrow().by_key.is_empty()).await;
+    assert_eq!(marker.contents(), "1");
+
+    // rather than getting that failure, the next file runs it again
+    let err_text = format_with_setup("b.txt", &config, NullCancellationToken, &setup_state)
+      .await
+      .unwrap_err()
+      .to_string();
+    assert_eq!(err_text, "Setup command 'deno' exited with code 3: ");
+    assert_eq!(marker.contents(), "11");
+  }
+
+  #[cfg(unix)]
+  #[tokio::test]
+  async fn waits_on_setup_command_with_no_file_waiting_for_it() {
+    let marker = TempMarker::new("setup-pid");
+    // sleep gets the shell's process id
+    let config = setup_config(format!(
+      "sh -c \"echo $$ > {}; exec sleep 2\"",
+      marker.0.display()
+    ));
+    let setup_state = SetupState::default();
+    let result = format_with_setup("a.txt", &config, CancelAfterOneSecond, &setup_state).await;
+    assert!(matches!(result, Ok(None)), "{:?}", result);
+
+    // a process that exited and isn't waited on stays a zombie until this
+    // process exits
+    wait_until(|| !marker.contents().is_empty()).await;
+    let pid = marker.contents().trim().parse::<u32>().unwrap().to_string();
+    let start = std::time::Instant::now();
+    loop {
+      let output = std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid])
+        .output()
+        .unwrap();
+      let state = String::from_utf8_lossy(&output.stdout);
+      if state.trim().is_empty() {
+        break;
+      }
+      assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "process {} is still there with state {}",
+        pid,
+        state.trim()
+      );
+      tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+  }
+
+  #[test]
+  fn kills_setup_command_when_plugin_shuts_down() {
+    let marker = TempMarker::new("setup-shutdown");
+    let config = setup_config(marker.command_appending_now_and_after_2_seconds());
+    let runtime = tokio::runtime::Builder::new_current_thread()
+      .enable_time()
+      .build()
+      .unwrap();
+    runtime.block_on(async {
+      // a file that's still waiting for the setup command when the plugin shuts down
+      spawn_format_with_setup(
+        "a.txt",
+        &config,
+        NullCancellationToken,
+        &SetupState::default(),
+      );
+      wait_until(|| !marker.contents().is_empty()).await;
+    });
+    drop(runtime);
+    // it appends 2 two seconds after it starts when it isn't killed
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(marker.contents(), "1");
+  }
+
+  async fn wait_until(condition: impl Fn() -> bool) {
+    let start = std::time::Instant::now();
+    while !condition() {
+      assert!(start.elapsed() < Duration::from_secs(10), "timed out");
+      tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+  }
+
+  fn setup_config(setup_command: String) -> Arc<Configuration> {
     let unresolved_config = serde_json::json!({
       "commands": [{
         "command": "deno run -A ./tests/fold.ts -w 30",
-        "setupCommand": marker.command_appending_and_failing(),
+        "setupCommand": setup_command,
         "exts": ["txt"]
       }]
     });
     let unresolved_config = serde_json::from_value(unresolved_config).unwrap();
-    let config = Arc::new(Configuration::resolve(unresolved_config, &Default::default()).config);
-    let setup_state = SetupState::default();
-    for file_name in ["a.txt", "b.txt"] {
-      let err_text = format_bytes(
-        PathBuf::from(file_name),
-        b"text".to_vec(),
-        config.clone(),
-        Arc::new(NullCancellationToken),
-        &setup_state,
-      )
-      .await
-      .unwrap_err()
-      .to_string();
-      assert_eq!(err_text, "Setup command 'deno' exited with code 3: ");
-    }
-    assert_eq!(std::fs::read_to_string(&marker.0).unwrap(), "11");
+    Arc::new(Configuration::resolve(unresolved_config, &Default::default()).config)
+  }
+
+  async fn format_with_setup(
+    file_name: &str,
+    config: &Arc<Configuration>,
+    token: impl CancellationToken + 'static,
+    setup_state: &SetupState,
+  ) -> FormatResult {
+    format_bytes(
+      PathBuf::from(file_name),
+      b"text".to_vec(),
+      config.clone(),
+      Arc::new(token),
+      setup_state,
+    )
+    .await
+  }
+
+  fn spawn_format_with_setup(
+    file_name: &'static str,
+    config: &Arc<Configuration>,
+    token: impl CancellationToken + 'static,
+    setup_state: &SetupState,
+  ) -> dprint_core::async_runtime::JoinHandle<FormatResult> {
+    let config = config.clone();
+    let setup_state = setup_state.clone();
+    dprint_core::async_runtime::spawn(async move {
+      format_with_setup(file_name, &config, token, &setup_state).await
+    })
   }
 }

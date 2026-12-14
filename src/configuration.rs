@@ -59,6 +59,10 @@ pub struct SetupCommand {
   pub executable: String,
   /// Executable arguments to add
   pub args: Vec<String>,
+  /// The setup command with the cwd it runs in, so that the commands with the
+  /// same ones share a run of it.
+  #[serde(skip)]
+  pub(crate) key: String,
 }
 
 impl CommandConfiguration {
@@ -279,7 +283,7 @@ fn parse_command_obj(
     }
   };
 
-  let setup_command = parse_setup_command(&mut command_obj, &mut diagnostics);
+  let setup_command = parse_setup_command(&mut command_obj, &cwd, &mut diagnostics);
 
   let config = CommandConfiguration {
     executable: command.remove(0),
@@ -367,6 +371,7 @@ fn parse_command_obj(
 
 fn parse_setup_command(
   command_obj: &mut ConfigKeyMap,
+  cwd: &Path,
   diagnostics: &mut Vec<ConfigurationDiagnostic>,
 ) -> Option<SetupCommand> {
   let raw = get_nullable_value::<String>(command_obj, "setupCommand", diagnostics)?;
@@ -382,9 +387,14 @@ fn parse_setup_command(
     });
     return None;
   }
+  let executable = parts.remove(0);
+  // the cwd is part of the key because the same command run in different
+  // directories may produce different results
+  let key = format!("{}\0{} {}", cwd.display(), executable, parts.join(" "));
   Some(SetupCommand {
-    executable: parts.remove(0),
+    executable,
     args: parts,
+    key,
   })
 }
 

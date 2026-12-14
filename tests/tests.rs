@@ -14,11 +14,12 @@ fn test_specs() {
   let mut tests_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
   tests_dir.push("tests");
 
+  // the runtime itself rather than a handle to it blocks on formatting, since
+  // a handle doesn't run the tasks that formatting spawns (ex. a setup command)
   let runtime = tokio::runtime::Builder::new_current_thread()
     .enable_time()
     .build()
     .unwrap();
-  let handle = runtime.handle().clone();
 
   run_specs(
     &PathBuf::from("./tests/specs"),
@@ -43,7 +44,7 @@ fn test_specs() {
 
       eprintln!("{}", file_name.display());
       let file_text = file_text.to_string();
-      handle.block_on(async {
+      runtime.block_on(async {
         dprint_plugin_exec::handler::format_bytes(
           file,
           file_text.into_bytes(),

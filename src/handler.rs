@@ -470,27 +470,27 @@ impl SetupState {
     if token.is_cancelled() {
       return Ok(SetupRun::Cancelled);
     }
-    // the cwd is part of the key because the same command run in different
-    // directories may produce different results
-    let key = format!(
-      "{}\0{} {}",
-      cwd.display(),
-      setup_command.executable,
-      setup_command.args.join(" ")
-    );
     let result = {
       let mut runs = self.runs.borrow_mut();
       let SetupRuns { by_key, next_id } = &mut *runs;
-      let run = by_key.entry(key).or_insert_with(|| {
+      if let Some(run) = by_key.get(&setup_command.key) {
+        // a finished run that's still here succeeded, since one that fails removes itself
+        if let Some(Ok(())) = run.result.peek() {
+          return Ok(SetupRun::Completed);
+        }
+        run.result.clone()
+      } else {
         *next_id += 1;
-        SetupCommandRun::start(
+        let run = SetupCommandRun::start(
           *next_id,
           Rc::downgrade(&self.runs),
           cwd.to_path_buf(),
           setup_command.clone(),
-        )
-      });
-      run.result.clone()
+        );
+        let result = run.result.clone();
+        by_key.insert(setup_command.key.clone(), run);
+        result
+      }
     };
     // a cancelled file stops waiting, but the setup command keeps running so
     // that the next file waits for it rather than running it again
@@ -666,6 +666,7 @@ mod test {
   use dprint_core::plugins::FormatResult;
   use dprint_core::plugins::NullCancellationToken;
 
+  use super::SetupRun;
   use super::SetupState;
   use super::get_real_file_path;
   use super::maybe_substitute_variables;
@@ -1182,6 +1183,38 @@ mod test {
     let result = waiting.await.unwrap();
     assert!(result.is_ok(), "{:?}", result);
     assert_eq!(marker.contents(), "12");
+  }
+
+  #[tokio::test]
+  async fn does_not_wait_for_setup_command_that_already_ran() {
+    #[derive(Debug)]
+    struct PanicsWhenWaitedOn;
+
+    impl CancellationToken for PanicsWhenWaitedOn {
+      fn is_cancelled(&self) -> bool {
+        false
+      }
+
+      fn wait_cancellation(&self) -> LocalBoxFuture<'static, ()> {
+        panic!("waited for the cancellation");
+      }
+    }
+
+    let config = setup_config("deno eval 0".to_string());
+    let setup_state = SetupState::default();
+    let result = format_with_setup("a.txt", &config, NullCancellationToken, &setup_state).await;
+    assert!(result.is_ok(), "{:?}", result);
+
+    let command = &config.commands[0];
+    let token: Arc<dyn CancellationToken> = Arc::new(PanicsWhenWaitedOn);
+    let run = setup_state
+      .run_once(
+        &command.cwd,
+        command.setup_command.as_ref().unwrap(),
+        &token,
+      )
+      .await;
+    assert!(matches!(run, Ok(SetupRun::Completed)));
   }
 
   #[tokio::test]

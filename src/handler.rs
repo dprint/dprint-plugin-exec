@@ -38,8 +38,7 @@ use crate::configuration::CommandConfiguration;
 use crate::configuration::Configuration;
 use crate::configuration::SetupCommand;
 
-/// A child process that's killed, and then waited on, when it's dropped before
-/// it exits.
+/// A child process that's killed when it's dropped before it exits.
 struct ChildKillOnDrop(Option<std::process::Child>);
 
 impl ChildKillOnDrop {
@@ -59,15 +58,20 @@ impl Drop for ChildKillOnDrop {
       return;
     }
     let _ignore = child.kill();
-    // A killed process has to be waited on or it stays a zombie until the
-    // plugin exits on unix. That's done on a thread of its own rather than
-    // here, which is usually the runtime's thread, because the process may
-    // take a while to exit (ex. in uninterruptible I/O). A blocking task of
-    // the runtime would hold up the plugin's exit then, since the runtime
-    // waits for those when it shuts down.
-    let _ignore = std::thread::Builder::new().spawn(move || {
-      let _ignore = child.wait();
-    });
+    // A killed process has to be waited on, or it stays a zombie until the
+    // plugin exits. That's done on a thread of its own rather than here,
+    // which is usually the runtime's thread, since the process may take a
+    // while to exit (ex. in uninterruptible I/O), and not in a blocking task
+    // of the runtime, since the runtime waits for those when it shuts down. A
+    // process that can't be killed keeps its thread for as long as it's
+    // stuck, like it kept running before. Windows has no zombies, so dropping
+    // the child is enough there.
+    #[cfg(unix)]
+    {
+      let _ignore = std::thread::Builder::new().spawn(move || {
+        let _ignore = child.wait();
+      });
+    }
   }
 }
 
@@ -821,11 +825,16 @@ mod test {
     );
 
     // a killed process that isn't waited on stays a zombie until this process exits
-    let pid = std::fs::read_to_string(&marker.0).unwrap();
+    let pid = std::fs::read_to_string(&marker.0)
+      .unwrap()
+      .trim()
+      .parse::<u32>()
+      .unwrap()
+      .to_string();
     let start = std::time::Instant::now();
     loop {
       let output = std::process::Command::new("ps")
-        .args(["-o", "stat=", "-p", pid.trim()])
+        .args(["-o", "stat=", "-p", &pid])
         .output()
         .unwrap();
       let state = String::from_utf8_lossy(&output.stdout);
@@ -835,7 +844,7 @@ mod test {
       assert!(
         start.elapsed() < Duration::from_secs(5),
         "process {} is still there with state {}",
-        pid.trim(),
+        pid,
         state.trim()
       );
       tokio::time::sleep(Duration::from_millis(100)).await;

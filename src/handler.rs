@@ -182,6 +182,11 @@ impl AsyncPluginHandler for ExecHandler {
   }
 }
 
+/// Formats the file with the commands that match it.
+///
+/// This must run on a current-thread runtime driven by `Runtime::block_on`
+/// rather than `Handle::block_on`, because a setup command runs on a task of
+/// its own, which isn't `Send` and which the runtime has to run.
 pub async fn format_bytes(
   file_path: PathBuf,
   original_file_bytes: Vec<u8>,
@@ -525,7 +530,7 @@ impl SetupCommandRun {
     });
     Self {
       id,
-      // the task only doesn't finish when it panics or the runtime shuts down
+      // the task only fails to finish when it panics or the runtime shuts down
       result: task
         .map(|result| result.unwrap_or_else(|err| Err(Arc::new(err.into()))))
         .boxed_local()

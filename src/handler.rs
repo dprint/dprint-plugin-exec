@@ -12,6 +12,7 @@ use std::process::Stdio;
 use std::rc::Rc;
 use std::rc::Weak;
 use std::sync::Arc;
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use dprint_core::async_runtime::FutureExt;
@@ -31,6 +32,7 @@ use dprint_core::plugins::PluginInfo;
 use dprint_core::plugins::PluginResolveConfigurationResult;
 use dprint_core::plugins::ProcessPluginInfo;
 use handlebars::Handlebars;
+use handlebars::RenderError;
 use serde::Serialize;
 use tokio::sync::oneshot;
 use tokio::sync::oneshot::Receiver;
@@ -243,7 +245,7 @@ pub async fn format_bytes(
           Stdio::null()
         })
         .stderr(Stdio::piped())
-        .args(args)
+        .args(args.iter().map(|arg| arg.as_ref()))
         .spawn()
         .map_err(|e| FormatError::new(format!("Cannot start formatter process: {}", e)))?,
     );
@@ -601,13 +603,12 @@ where
   Ok(())
 }
 
-fn maybe_substitute_variables(
+fn maybe_substitute_variables<'a>(
   file_path: &Path,
   real_file_path: &Path,
   config: &Configuration,
-  command: &CommandConfiguration,
-) -> Result<Vec<String>, FormatError> {
-  let handlebars = create_handlebars();
+  command: &'a CommandConfiguration,
+) -> Result<Vec<Cow<'a, str>>, FormatError> {
   let vars = TemplateVariables {
     file_path: real_file_path.to_string_lossy(),
     file_path_with_ext: file_path.to_string_lossy(),
@@ -626,12 +627,24 @@ fn maybe_substitute_variables(
 
   let mut c_args = Vec::with_capacity(command.args.len());
   for arg in &command.args {
-    let formatted = handlebars
-      .render_template(arg, &vars)
+    let formatted = render_arg(arg, &vars)
       .map_err(|err| FormatError::new(format!("Cannot format: {}\n\n{}", arg, err)))?;
     c_args.push(formatted);
   }
   Ok(c_args)
+}
+
+/// Renders the variables in a command's argument.
+pub(crate) fn render_arg<'a>(
+  arg: &'a str,
+  vars: &TemplateVariables,
+) -> Result<Cow<'a, str>, RenderError> {
+  // all of handlebars' syntax, escapes included, has `{{`, so any other
+  // argument renders as it is
+  if !arg.contains("{{") {
+    return Ok(Cow::Borrowed(arg));
+  }
+  HANDLEBARS.render_template(arg, vars).map(Cow::Owned)
 }
 
 /// The variables that can be used in a command's arguments.
@@ -647,7 +660,11 @@ pub(crate) struct TemplateVariables<'a> {
   timeout: u32,
 }
 
-pub(crate) fn create_handlebars() -> Handlebars<'static> {
+/// The registry is created once, since creating one registers each of the
+/// built-in helpers.
+static HANDLEBARS: LazyLock<Handlebars<'static>> = LazyLock::new(create_handlebars);
+
+fn create_handlebars() -> Handlebars<'static> {
   let mut handlebars = Handlebars::new();
   handlebars.set_strict_mode(true);
   // the arguments are given to the command as is rather than put in html
@@ -657,6 +674,7 @@ pub(crate) fn create_handlebars() -> Handlebars<'static> {
 
 #[cfg(test)]
 mod test {
+  use std::borrow::Cow;
   use std::path::PathBuf;
   use std::sync::Arc;
   use std::time::Duration;
@@ -666,10 +684,13 @@ mod test {
   use dprint_core::plugins::FormatResult;
   use dprint_core::plugins::NullCancellationToken;
 
+  use super::HANDLEBARS;
   use super::SetupRun;
   use super::SetupState;
+  use super::TemplateVariables;
   use super::get_real_file_path;
   use super::maybe_substitute_variables;
+  use super::render_arg;
   use crate::configuration::Configuration;
   use crate::format_bytes;
 
@@ -772,6 +793,38 @@ mod test {
       .unwrap_err()
       .to_string();
     assert!(err.starts_with("Cannot format: {{filepath}}"), "{}", err);
+  }
+
+  #[test]
+  fn renders_args_without_variables_as_handlebars_does() {
+    let vars = TemplateVariables {
+      ext: "ts".into(),
+      ..Default::default()
+    };
+    for arg in [
+      "", "a", "a\\b", "\\", "a\\", "\\\\", "}}", "{", "{}", "}{", "{\\{", "\\{", "{ {", " a b ",
+      "a\nb", "\u{00e9}", "{ext}", "a}}b",
+    ] {
+      assert!(
+        matches!(render_arg(arg, &vars).unwrap(), Cow::Borrowed(_)),
+        "{:?}",
+        arg
+      );
+      assert_eq!(
+        HANDLEBARS.render_template(arg, &vars).unwrap(),
+        arg,
+        "{:?}",
+        arg
+      );
+    }
+    for (arg, expected) in [
+      ("{{ext}}", "ts"),
+      ("a{{ext}}b", "atsb"),
+      ("\\{{ext}}", "{{ext}}"),
+      ("\\\\{{ext}}", "\\ts"),
+    ] {
+      assert_eq!(render_arg(arg, &vars).unwrap(), expected, "{:?}", arg);
+    }
   }
 
   #[test]

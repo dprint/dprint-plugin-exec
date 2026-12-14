@@ -18,7 +18,7 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use crate::handler::TemplateVariables;
-use crate::handler::create_handlebars;
+use crate::handler::render_arg;
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -227,10 +227,9 @@ fn parse_command_obj(
   {
     // render with placeholder values so unknown variables are reported here
     // rather than failing every format
-    let handlebars = create_handlebars();
     let vars = TemplateVariables::default();
     for arg in command.iter().skip(1) {
-      if let Err(e) = handlebars.render_template(arg, &vars) {
+      if let Err(e) = render_arg(arg, &vars) {
         diagnostics.push(ConfigurationDiagnostic {
           property_name: "command".to_string(),
           message: format!("Invalid template: {}", e),

@@ -5,11 +5,45 @@ on:
   pull_request:
     branches:
       - main
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - labeled
   push:
     branches:
       - main
-    tags:
-      - '*'
+  workflow_call:
+    inputs:
+      release:
+        type: boolean
+        description: Build the release artifacts and draft the GitHub release
+        default: false
+      ref:
+        type: string
+        description: Commit to build
+        default: ''
+      version:
+        type: string
+        description: Version being released
+        default: ''
+    secrets:
+      APPLE_CERTIFICATE_BASE64:
+        description: Base64-encoded Developer ID Application .p12 certificate
+        required: true
+      APPLE_CERTIFICATE_PASSWORD:
+        description: Password for the Developer ID Application .p12 certificate
+        required: true
+      APPLE_API_KEY_BASE64:
+        description: Base64-encoded App Store Connect API .p8 private key
+        required: true
+      APPLE_API_KEY_ID:
+        description: App Store Connect API key ID
+        required: true
+      APPLE_API_ISSUER_ID:
+        description: App Store Connect API issuer ID
+        required: true
+permissions: {}
 concurrency:
   group: '${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}'
   cancel-in-progress: true
@@ -17,9 +51,12 @@ jobs:
   build:
     name: '${{ matrix.config.target }}'
     runs-on: '${{ matrix.config.os }}'
+    permissions:
+      contents: read
+    timeout-minutes: 60
     strategy:
       matrix:
-        config: '${{ fromJSON(github.event_name == ''pull_request'' && ''[{"os":"macos-latest","run_tests":"true","target":"aarch64-apple-darwin","cross":"false","musl_image":"","zigbuild_glibc":"","cargo":"cargo","cargo_target":"aarch64-apple-darwin"},{"os":"windows-latest","run_tests":"true","target":"x86_64-pc-windows-msvc","cross":"false","musl_image":"","zigbuild_glibc":"","cargo":"cargo","cargo_target":"x86_64-pc-windows-msvc"},{"os":"ubuntu-22.04","run_tests":"true","target":"x86_64-unknown-linux-gnu","cross":"false","musl_image":"","zigbuild_glibc":"2.17","cargo":"cargo-zigbuild","cargo_target":"x86_64-unknown-linux-gnu.2.17"}]'' || ''[{"os":"macos-15-intel","run_tests":"true","target":"x86_64-apple-darwin","cross":"false","musl_image":"","zigbuild_glibc":"","cargo":"cargo","cargo_target":"x86_64-apple-darwin"},{"os":"macos-latest","run_tests":"true","target":"aarch64-apple-darwin","cross":"false","musl_image":"","zigbuild_glibc":"","cargo":"cargo","cargo_target":"aarch64-apple-darwin"},{"os":"windows-latest","run_tests":"true","target":"x86_64-pc-windows-msvc","cross":"false","musl_image":"","zigbuild_glibc":"","cargo":"cargo","cargo_target":"x86_64-pc-windows-msvc"},{"os":"windows-latest","run_tests":"false","target":"aarch64-pc-windows-msvc","cross":"false","musl_image":"","zigbuild_glibc":"","cargo":"cargo","cargo_target":"aarch64-pc-windows-msvc"},{"os":"ubuntu-22.04","run_tests":"true","target":"x86_64-unknown-linux-gnu","cross":"false","musl_image":"","zigbuild_glibc":"2.17","cargo":"cargo-zigbuild","cargo_target":"x86_64-unknown-linux-gnu.2.17"},{"os":"ubuntu-22.04","run_tests":"false","target":"x86_64-unknown-linux-musl","cross":"false","musl_image":"","zigbuild_glibc":"","cargo":"cargo","cargo_target":"x86_64-unknown-linux-musl"},{"os":"ubuntu-22.04","run_tests":"false","target":"aarch64-unknown-linux-gnu","cross":"false","musl_image":"","zigbuild_glibc":"2.17","cargo":"cargo-zigbuild","cargo_target":"aarch64-unknown-linux-gnu.2.17"},{"os":"ubuntu-22.04","run_tests":"false","target":"aarch64-unknown-linux-musl","cross":"false","musl_image":"","zigbuild_glibc":"","cargo":"cargo","cargo_target":"aarch64-unknown-linux-musl"},{"os":"ubuntu-22.04","run_tests":"false","target":"riscv64gc-unknown-linux-gnu","cross":"true","musl_image":"","zigbuild_glibc":"","cargo":"cargo","cargo_target":"riscv64gc-unknown-linux-gnu"},{"os":"ubuntu-22.04","run_tests":"false","target":"riscv64gc-unknown-linux-musl","cross":"false","musl_image":"ghcr.io/rust-cross/rust-musl-cross:riscv64gc-musl","zigbuild_glibc":"","cargo":"cargo","cargo_target":"riscv64gc-unknown-linux-musl"},{"os":"ubuntu-22.04","run_tests":"false","target":"loongarch64-unknown-linux-gnu","cross":"true","musl_image":"","zigbuild_glibc":"","cargo":"cargo","cargo_target":"loongarch64-unknown-linux-gnu"},{"os":"ubuntu-22.04","run_tests":"false","target":"loongarch64-unknown-linux-musl","cross":"true","musl_image":"","zigbuild_glibc":"","cargo":"cargo","cargo_target":"loongarch64-unknown-linux-musl"},{"os":"ubuntu-22.04","run_tests":"false","target":"powerpc64le-unknown-linux-gnu","cross":"true","musl_image":"","zigbuild_glibc":"","cargo":"cargo","cargo_target":"powerpc64le-unknown-linux-gnu"},{"os":"ubuntu-22.04","run_tests":"false","target":"powerpc64le-unknown-linux-musl","cross":"false","musl_image":"ghcr.io/rust-cross/rust-musl-cross:powerpc64le-musl","zigbuild_glibc":"","cargo":"cargo","cargo_target":"powerpc64le-unknown-linux-musl"},{"os":"ubuntu-22.04","run_tests":"false","target":"aarch64-linux-android","cross":"true","musl_image":"","zigbuild_glibc":"","cargo":"cargo","cargo_target":"aarch64-linux-android"},{"os":"ubuntu-22.04","run_tests":"false","target":"x86_64-linux-android","cross":"true","musl_image":"","zigbuild_glibc":"","cargo":"cargo","cargo_target":"x86_64-linux-android"},{"os":"ubuntu-22.04","run_tests":"false","target":"s390x-unknown-linux-gnu","cross":"true","musl_image":"","zigbuild_glibc":"","cargo":"cargo","cargo_target":"s390x-unknown-linux-gnu"},{"os":"ubuntu-22.04","run_tests":"false","target":"x86_64-unknown-freebsd","cross":"true","musl_image":"","zigbuild_glibc":"","cargo":"cargo","cargo_target":"x86_64-unknown-freebsd"},{"os":"ubuntu-22.04","run_tests":"false","target":"aarch64-unknown-freebsd","cross":"true","musl_image":"","zigbuild_glibc":"","cargo":"cargo","cargo_target":"aarch64-unknown-freebsd"}]'') }}'
+        config: '${{ fromJSON((github.event_name != ''pull_request'' || contains(github.event.pull_request.labels.*.name, ''ci:full'')) && ''[{"os":"macos-15-intel","run_tests":"true","target":"x86_64-apple-darwin","cross":"false","musl_image":"","zigbuild_glibc":"","cargo":"cargo","cargo_target":"x86_64-apple-darwin"},{"os":"macos-latest","run_tests":"true","target":"aarch64-apple-darwin","cross":"false","musl_image":"","zigbuild_glibc":"","cargo":"cargo","cargo_target":"aarch64-apple-darwin"},{"os":"windows-latest","run_tests":"true","target":"x86_64-pc-windows-msvc","cross":"false","musl_image":"","zigbuild_glibc":"","cargo":"cargo","cargo_target":"x86_64-pc-windows-msvc"},{"os":"windows-latest","run_tests":"false","target":"aarch64-pc-windows-msvc","cross":"false","musl_image":"","zigbuild_glibc":"","cargo":"cargo","cargo_target":"aarch64-pc-windows-msvc"},{"os":"ubuntu-22.04","run_tests":"true","target":"x86_64-unknown-linux-gnu","cross":"false","musl_image":"","zigbuild_glibc":"2.17","cargo":"cargo-zigbuild","cargo_target":"x86_64-unknown-linux-gnu.2.17"},{"os":"ubuntu-22.04","run_tests":"false","target":"x86_64-unknown-linux-musl","cross":"false","musl_image":"","zigbuild_glibc":"","cargo":"cargo","cargo_target":"x86_64-unknown-linux-musl"},{"os":"ubuntu-22.04","run_tests":"false","target":"aarch64-unknown-linux-gnu","cross":"false","musl_image":"","zigbuild_glibc":"2.17","cargo":"cargo-zigbuild","cargo_target":"aarch64-unknown-linux-gnu.2.17"},{"os":"ubuntu-22.04","run_tests":"false","target":"aarch64-unknown-linux-musl","cross":"false","musl_image":"","zigbuild_glibc":"","cargo":"cargo","cargo_target":"aarch64-unknown-linux-musl"},{"os":"ubuntu-22.04","run_tests":"false","target":"riscv64gc-unknown-linux-gnu","cross":"true","musl_image":"","zigbuild_glibc":"","cargo":"cargo","cargo_target":"riscv64gc-unknown-linux-gnu"},{"os":"ubuntu-22.04","run_tests":"false","target":"riscv64gc-unknown-linux-musl","cross":"false","musl_image":"ghcr.io/rust-cross/rust-musl-cross:riscv64gc-musl","zigbuild_glibc":"","cargo":"cargo","cargo_target":"riscv64gc-unknown-linux-musl"},{"os":"ubuntu-22.04","run_tests":"false","target":"loongarch64-unknown-linux-gnu","cross":"true","musl_image":"","zigbuild_glibc":"","cargo":"cargo","cargo_target":"loongarch64-unknown-linux-gnu"},{"os":"ubuntu-22.04","run_tests":"false","target":"loongarch64-unknown-linux-musl","cross":"true","musl_image":"","zigbuild_glibc":"","cargo":"cargo","cargo_target":"loongarch64-unknown-linux-musl"},{"os":"ubuntu-22.04","run_tests":"false","target":"powerpc64le-unknown-linux-gnu","cross":"true","musl_image":"","zigbuild_glibc":"","cargo":"cargo","cargo_target":"powerpc64le-unknown-linux-gnu"},{"os":"ubuntu-22.04","run_tests":"false","target":"powerpc64le-unknown-linux-musl","cross":"false","musl_image":"ghcr.io/rust-cross/rust-musl-cross:powerpc64le-musl","zigbuild_glibc":"","cargo":"cargo","cargo_target":"powerpc64le-unknown-linux-musl"},{"os":"ubuntu-22.04","run_tests":"false","target":"aarch64-linux-android","cross":"true","musl_image":"","zigbuild_glibc":"","cargo":"cargo","cargo_target":"aarch64-linux-android"},{"os":"ubuntu-22.04","run_tests":"false","target":"x86_64-linux-android","cross":"true","musl_image":"","zigbuild_glibc":"","cargo":"cargo","cargo_target":"x86_64-linux-android"},{"os":"ubuntu-22.04","run_tests":"false","target":"s390x-unknown-linux-gnu","cross":"true","musl_image":"","zigbuild_glibc":"","cargo":"cargo","cargo_target":"s390x-unknown-linux-gnu"},{"os":"ubuntu-22.04","run_tests":"false","target":"x86_64-unknown-freebsd","cross":"true","musl_image":"","zigbuild_glibc":"","cargo":"cargo","cargo_target":"x86_64-unknown-freebsd"},{"os":"ubuntu-22.04","run_tests":"false","target":"aarch64-unknown-freebsd","cross":"true","musl_image":"","zigbuild_glibc":"","cargo":"cargo","cargo_target":"aarch64-unknown-freebsd"}]'' || ''[{"os":"macos-latest","run_tests":"true","target":"aarch64-apple-darwin","cross":"false","musl_image":"","zigbuild_glibc":"","cargo":"cargo","cargo_target":"aarch64-apple-darwin"},{"os":"windows-latest","run_tests":"true","target":"x86_64-pc-windows-msvc","cross":"false","musl_image":"","zigbuild_glibc":"","cargo":"cargo","cargo_target":"x86_64-pc-windows-msvc"},{"os":"ubuntu-22.04","run_tests":"true","target":"x86_64-unknown-linux-gnu","cross":"false","musl_image":"","zigbuild_glibc":"2.17","cargo":"cargo-zigbuild","cargo_target":"x86_64-unknown-linux-gnu.2.17"}]'') }}'
     env:
       CARGO_INCREMENTAL: 0
       RUST_BACKTRACE: full
@@ -48,11 +85,15 @@ jobs:
         run: |-
           git config --global core.autocrlf false
           git config --global core.eol lf
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          ref: '${{ inputs.ref }}'
+          persist-credentials: false
       - uses: dsherret/rust-toolchain-file@3551321aa44dd44a0393eb3b6bdfbc5d25ecf621 # v1
       - name: Cache cargo
         uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
-        if: '!startsWith(github.ref, ''refs/tags/'')'
+        if: inputs.release != true
         with:
           key: '${{ matrix.config.target }}'
       - uses: denoland/setup-deno@667a34cdef165d8d2b2e98dde39547c9daac7282 # v2
@@ -94,55 +135,56 @@ jobs:
         if: matrix.config.zigbuild_glibc != ''
         run: cargo install cargo-zigbuild --locked --version 0.23.0
       - name: Build (Debug)
-        if: 'matrix.config.cross != ''true'' && matrix.config.musl_image == '''' && !startsWith(github.ref, ''refs/tags/'')'
+        if: matrix.config.cross != 'true' && matrix.config.musl_image == '' && inputs.release != true
         run: '${{matrix.config.cargo}} build --locked --all-targets --target ${{matrix.config.cargo_target}}'
       - name: Check glibc requirement (Debug)
-        if: 'matrix.config.zigbuild_glibc != '''' && !startsWith(github.ref, ''refs/tags/'')'
+        if: matrix.config.zigbuild_glibc != '' && inputs.release != true
         run: |-
           max_glibc=$(readelf -W --dyn-syms target/${{ matrix.config.target }}/debug/dprint-plugin-exec | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sed 's/GLIBC_//' | sort -uV | tail -1)
           echo "Binary requires glibc $max_glibc (max allowed: ${{ matrix.config.zigbuild_glibc }})"
           test "$(printf '%s\n%s\n' "$max_glibc" "${{ matrix.config.zigbuild_glibc }}" | sort -V | tail -1)" = "${{ matrix.config.zigbuild_glibc }}"
       - name: Build release
-        if: 'matrix.config.cross != ''true'' && matrix.config.musl_image == '''' && startsWith(github.ref, ''refs/tags/'')'
+        if: matrix.config.cross != 'true' && matrix.config.musl_image == '' && inputs.release == true
         run: '${{matrix.config.cargo}} build --locked --all-targets --target ${{matrix.config.cargo_target}} --release'
       - name: Build cross (Debug)
-        if: 'matrix.config.cross == ''true'' && !startsWith(github.ref, ''refs/tags/'')'
+        if: matrix.config.cross == 'true' && inputs.release != true
         run: 'cross build --locked --target ${{matrix.config.target}}'
       - name: Build cross (Release)
-        if: 'matrix.config.cross == ''true'' && startsWith(github.ref, ''refs/tags/'')'
+        if: matrix.config.cross == 'true' && inputs.release == true
         run: 'cross build --locked --target ${{matrix.config.target}} --release'
       - name: Build musl image (Debug)
-        if: 'matrix.config.musl_image != '''' && !startsWith(github.ref, ''refs/tags/'')'
+        if: matrix.config.musl_image != '' && inputs.release != true
         run: |-
           docker run --rm -v "$GITHUB_WORKSPACE":/home/rust/src -w /home/rust/src ${{matrix.config.musl_image}} bash -c "rustup target add ${{matrix.config.target}} && cargo build --locked --target ${{matrix.config.target}}"
           sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE/target"
       - name: Build musl image (Release)
-        if: 'matrix.config.musl_image != '''' && startsWith(github.ref, ''refs/tags/'')'
+        if: matrix.config.musl_image != '' && inputs.release == true
         run: |-
           docker run --rm -v "$GITHUB_WORKSPACE":/home/rust/src -w /home/rust/src ${{matrix.config.musl_image}} bash -c "rustup target add ${{matrix.config.target}} && cargo build --locked --target ${{matrix.config.target}} --release"
           sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE/target"
       - name: Lint
-        if: '!startsWith(github.ref, ''refs/tags/'') && matrix.config.target == ''x86_64-unknown-linux-gnu'''
+        if: matrix.config.target == 'x86_64-unknown-linux-gnu'
         run: cargo clippy
       - name: Lint workflow generation
-        if: '!startsWith(github.ref, ''refs/tags/'') && matrix.config.target == ''x86_64-unknown-linux-gnu'''
+        if: matrix.config.target == 'x86_64-unknown-linux-gnu'
         run: |-
           ./.github/workflows/ci.ts --lint
+          ./.github/workflows/publish.ts --lint
           ./.github/workflows/release.ts --lint
       - name: Test (Debug)
-        if: 'matrix.config.run_tests == ''true'' && !startsWith(github.ref, ''refs/tags/'')'
+        if: matrix.config.run_tests == 'true' && inputs.release != true
         run: '${{matrix.config.cargo}} test --locked --target ${{matrix.config.cargo_target}} --all-features'
       - name: Test (Release)
-        if: 'matrix.config.run_tests == ''true'' && startsWith(github.ref, ''refs/tags/'')'
+        if: matrix.config.run_tests == 'true' && inputs.release == true
         run: '${{matrix.config.cargo}} test --locked --target ${{matrix.config.cargo_target}} --all-features --release'
       - name: Check glibc requirement (Release)
-        if: 'matrix.config.zigbuild_glibc != '''' && startsWith(github.ref, ''refs/tags/'')'
+        if: matrix.config.zigbuild_glibc != '' && inputs.release == true
         run: |-
           max_glibc=$(readelf -W --dyn-syms target/${{ matrix.config.target }}/release/dprint-plugin-exec | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sed 's/GLIBC_//' | sort -uV | tail -1)
           echo "Binary requires glibc $max_glibc (max allowed: ${{ matrix.config.zigbuild_glibc }})"
           test "$(printf '%s\n%s\n' "$max_glibc" "${{ matrix.config.zigbuild_glibc }}" | sort -V | tail -1)" = "${{ matrix.config.zigbuild_glibc }}"
       - name: Sign and notarize (macOS)
-        if: '(matrix.config.os == ''macos-latest'' || matrix.config.os == ''macos-15-intel'') && startsWith(github.ref, ''refs/tags/'')'
+        if: (matrix.config.os == 'macos-latest' || matrix.config.os == 'macos-15-intel') && inputs.release == true
         env:
           APPLE_CERTIFICATE_BASE64: '${{ secrets.APPLE_CERTIFICATE_BASE64 }}'
           APPLE_CERTIFICATE_PASSWORD: '${{ secrets.APPLE_CERTIFICATE_PASSWORD }}'
@@ -152,246 +194,246 @@ jobs:
         run: './.github/scripts/sign_and_notarize_macos.sh target/${{ matrix.config.target }}/release/dprint-plugin-exec'
       - name: Pre-release (x86_64-apple-darwin)
         id: pre_release_x86_64_apple_darwin
-        if: 'matrix.config.target == ''x86_64-apple-darwin'' && startsWith(github.ref, ''refs/tags/'')'
+        if: matrix.config.target == 'x86_64-apple-darwin' && inputs.release == true
         run: |-
           cd target/x86_64-apple-darwin/release
           zip -r dprint-plugin-exec-x86_64-apple-darwin.zip dprint-plugin-exec
           echo "ZIP_CHECKSUM=$(shasum -a 256 dprint-plugin-exec-x86_64-apple-darwin.zip | awk '{print $1}')" >> "$GITHUB_OUTPUT"
       - name: Pre-release (aarch64-apple-darwin)
         id: pre_release_aarch64_apple_darwin
-        if: 'matrix.config.target == ''aarch64-apple-darwin'' && startsWith(github.ref, ''refs/tags/'')'
+        if: matrix.config.target == 'aarch64-apple-darwin' && inputs.release == true
         run: |-
           cd target/aarch64-apple-darwin/release
           zip -r dprint-plugin-exec-aarch64-apple-darwin.zip dprint-plugin-exec
           echo "ZIP_CHECKSUM=$(shasum -a 256 dprint-plugin-exec-aarch64-apple-darwin.zip | awk '{print $1}')" >> "$GITHUB_OUTPUT"
       - name: Pre-release (x86_64-pc-windows-msvc)
         id: pre_release_x86_64_pc_windows_msvc
-        if: 'matrix.config.target == ''x86_64-pc-windows-msvc'' && startsWith(github.ref, ''refs/tags/'')'
+        if: matrix.config.target == 'x86_64-pc-windows-msvc' && inputs.release == true
         run: |-
           Compress-Archive -CompressionLevel Optimal -Force -Path target/x86_64-pc-windows-msvc/release/dprint-plugin-exec.exe -DestinationPath target/x86_64-pc-windows-msvc/release/dprint-plugin-exec-x86_64-pc-windows-msvc.zip
           echo "ZIP_CHECKSUM=$(shasum -a 256 target/x86_64-pc-windows-msvc/release/dprint-plugin-exec-x86_64-pc-windows-msvc.zip | awk '{print $1}')" >> "$GITHUB_OUTPUT"
       - name: Pre-release (aarch64-pc-windows-msvc)
         id: pre_release_aarch64_pc_windows_msvc
-        if: 'matrix.config.target == ''aarch64-pc-windows-msvc'' && startsWith(github.ref, ''refs/tags/'')'
+        if: matrix.config.target == 'aarch64-pc-windows-msvc' && inputs.release == true
         run: |-
           Compress-Archive -CompressionLevel Optimal -Force -Path target/aarch64-pc-windows-msvc/release/dprint-plugin-exec.exe -DestinationPath target/aarch64-pc-windows-msvc/release/dprint-plugin-exec-aarch64-pc-windows-msvc.zip
           echo "ZIP_CHECKSUM=$(shasum -a 256 target/aarch64-pc-windows-msvc/release/dprint-plugin-exec-aarch64-pc-windows-msvc.zip | awk '{print $1}')" >> "$GITHUB_OUTPUT"
       - name: Pre-release (x86_64-unknown-linux-gnu)
         id: pre_release_x86_64_unknown_linux_gnu
-        if: 'matrix.config.target == ''x86_64-unknown-linux-gnu'' && startsWith(github.ref, ''refs/tags/'')'
+        if: matrix.config.target == 'x86_64-unknown-linux-gnu' && inputs.release == true
         run: |-
           cd target/x86_64-unknown-linux-gnu/release
           zip -r dprint-plugin-exec-x86_64-unknown-linux-gnu.zip dprint-plugin-exec
           echo "ZIP_CHECKSUM=$(shasum -a 256 dprint-plugin-exec-x86_64-unknown-linux-gnu.zip | awk '{print $1}')" >> "$GITHUB_OUTPUT"
       - name: Pre-release (x86_64-unknown-linux-musl)
         id: pre_release_x86_64_unknown_linux_musl
-        if: 'matrix.config.target == ''x86_64-unknown-linux-musl'' && startsWith(github.ref, ''refs/tags/'')'
+        if: matrix.config.target == 'x86_64-unknown-linux-musl' && inputs.release == true
         run: |-
           cd target/x86_64-unknown-linux-musl/release
           zip -r dprint-plugin-exec-x86_64-unknown-linux-musl.zip dprint-plugin-exec
           echo "ZIP_CHECKSUM=$(shasum -a 256 dprint-plugin-exec-x86_64-unknown-linux-musl.zip | awk '{print $1}')" >> "$GITHUB_OUTPUT"
       - name: Pre-release (aarch64-unknown-linux-gnu)
         id: pre_release_aarch64_unknown_linux_gnu
-        if: 'matrix.config.target == ''aarch64-unknown-linux-gnu'' && startsWith(github.ref, ''refs/tags/'')'
+        if: matrix.config.target == 'aarch64-unknown-linux-gnu' && inputs.release == true
         run: |-
           cd target/aarch64-unknown-linux-gnu/release
           zip -r dprint-plugin-exec-aarch64-unknown-linux-gnu.zip dprint-plugin-exec
           echo "ZIP_CHECKSUM=$(shasum -a 256 dprint-plugin-exec-aarch64-unknown-linux-gnu.zip | awk '{print $1}')" >> "$GITHUB_OUTPUT"
       - name: Pre-release (aarch64-unknown-linux-musl)
         id: pre_release_aarch64_unknown_linux_musl
-        if: 'matrix.config.target == ''aarch64-unknown-linux-musl'' && startsWith(github.ref, ''refs/tags/'')'
+        if: matrix.config.target == 'aarch64-unknown-linux-musl' && inputs.release == true
         run: |-
           cd target/aarch64-unknown-linux-musl/release
           zip -r dprint-plugin-exec-aarch64-unknown-linux-musl.zip dprint-plugin-exec
           echo "ZIP_CHECKSUM=$(shasum -a 256 dprint-plugin-exec-aarch64-unknown-linux-musl.zip | awk '{print $1}')" >> "$GITHUB_OUTPUT"
       - name: Pre-release (riscv64gc-unknown-linux-gnu)
         id: pre_release_riscv64gc_unknown_linux_gnu
-        if: 'matrix.config.target == ''riscv64gc-unknown-linux-gnu'' && startsWith(github.ref, ''refs/tags/'')'
+        if: matrix.config.target == 'riscv64gc-unknown-linux-gnu' && inputs.release == true
         run: |-
           cd target/riscv64gc-unknown-linux-gnu/release
           zip -r dprint-plugin-exec-riscv64gc-unknown-linux-gnu.zip dprint-plugin-exec
           echo "ZIP_CHECKSUM=$(shasum -a 256 dprint-plugin-exec-riscv64gc-unknown-linux-gnu.zip | awk '{print $1}')" >> "$GITHUB_OUTPUT"
       - name: Pre-release (riscv64gc-unknown-linux-musl)
         id: pre_release_riscv64gc_unknown_linux_musl
-        if: 'matrix.config.target == ''riscv64gc-unknown-linux-musl'' && startsWith(github.ref, ''refs/tags/'')'
+        if: matrix.config.target == 'riscv64gc-unknown-linux-musl' && inputs.release == true
         run: |-
           cd target/riscv64gc-unknown-linux-musl/release
           zip -r dprint-plugin-exec-riscv64gc-unknown-linux-musl.zip dprint-plugin-exec
           echo "ZIP_CHECKSUM=$(shasum -a 256 dprint-plugin-exec-riscv64gc-unknown-linux-musl.zip | awk '{print $1}')" >> "$GITHUB_OUTPUT"
       - name: Pre-release (loongarch64-unknown-linux-gnu)
         id: pre_release_loongarch64_unknown_linux_gnu
-        if: 'matrix.config.target == ''loongarch64-unknown-linux-gnu'' && startsWith(github.ref, ''refs/tags/'')'
+        if: matrix.config.target == 'loongarch64-unknown-linux-gnu' && inputs.release == true
         run: |-
           cd target/loongarch64-unknown-linux-gnu/release
           zip -r dprint-plugin-exec-loongarch64-unknown-linux-gnu.zip dprint-plugin-exec
           echo "ZIP_CHECKSUM=$(shasum -a 256 dprint-plugin-exec-loongarch64-unknown-linux-gnu.zip | awk '{print $1}')" >> "$GITHUB_OUTPUT"
       - name: Pre-release (loongarch64-unknown-linux-musl)
         id: pre_release_loongarch64_unknown_linux_musl
-        if: 'matrix.config.target == ''loongarch64-unknown-linux-musl'' && startsWith(github.ref, ''refs/tags/'')'
+        if: matrix.config.target == 'loongarch64-unknown-linux-musl' && inputs.release == true
         run: |-
           cd target/loongarch64-unknown-linux-musl/release
           zip -r dprint-plugin-exec-loongarch64-unknown-linux-musl.zip dprint-plugin-exec
           echo "ZIP_CHECKSUM=$(shasum -a 256 dprint-plugin-exec-loongarch64-unknown-linux-musl.zip | awk '{print $1}')" >> "$GITHUB_OUTPUT"
       - name: Pre-release (powerpc64le-unknown-linux-gnu)
         id: pre_release_powerpc64le_unknown_linux_gnu
-        if: 'matrix.config.target == ''powerpc64le-unknown-linux-gnu'' && startsWith(github.ref, ''refs/tags/'')'
+        if: matrix.config.target == 'powerpc64le-unknown-linux-gnu' && inputs.release == true
         run: |-
           cd target/powerpc64le-unknown-linux-gnu/release
           zip -r dprint-plugin-exec-powerpc64le-unknown-linux-gnu.zip dprint-plugin-exec
           echo "ZIP_CHECKSUM=$(shasum -a 256 dprint-plugin-exec-powerpc64le-unknown-linux-gnu.zip | awk '{print $1}')" >> "$GITHUB_OUTPUT"
       - name: Pre-release (powerpc64le-unknown-linux-musl)
         id: pre_release_powerpc64le_unknown_linux_musl
-        if: 'matrix.config.target == ''powerpc64le-unknown-linux-musl'' && startsWith(github.ref, ''refs/tags/'')'
+        if: matrix.config.target == 'powerpc64le-unknown-linux-musl' && inputs.release == true
         run: |-
           cd target/powerpc64le-unknown-linux-musl/release
           zip -r dprint-plugin-exec-powerpc64le-unknown-linux-musl.zip dprint-plugin-exec
           echo "ZIP_CHECKSUM=$(shasum -a 256 dprint-plugin-exec-powerpc64le-unknown-linux-musl.zip | awk '{print $1}')" >> "$GITHUB_OUTPUT"
       - name: Pre-release (aarch64-linux-android)
         id: pre_release_aarch64_linux_android
-        if: 'matrix.config.target == ''aarch64-linux-android'' && startsWith(github.ref, ''refs/tags/'')'
+        if: matrix.config.target == 'aarch64-linux-android' && inputs.release == true
         run: |-
           cd target/aarch64-linux-android/release
           zip -r dprint-plugin-exec-aarch64-linux-android.zip dprint-plugin-exec
           echo "ZIP_CHECKSUM=$(shasum -a 256 dprint-plugin-exec-aarch64-linux-android.zip | awk '{print $1}')" >> "$GITHUB_OUTPUT"
       - name: Pre-release (x86_64-linux-android)
         id: pre_release_x86_64_linux_android
-        if: 'matrix.config.target == ''x86_64-linux-android'' && startsWith(github.ref, ''refs/tags/'')'
+        if: matrix.config.target == 'x86_64-linux-android' && inputs.release == true
         run: |-
           cd target/x86_64-linux-android/release
           zip -r dprint-plugin-exec-x86_64-linux-android.zip dprint-plugin-exec
           echo "ZIP_CHECKSUM=$(shasum -a 256 dprint-plugin-exec-x86_64-linux-android.zip | awk '{print $1}')" >> "$GITHUB_OUTPUT"
       - name: Pre-release (s390x-unknown-linux-gnu)
         id: pre_release_s390x_unknown_linux_gnu
-        if: 'matrix.config.target == ''s390x-unknown-linux-gnu'' && startsWith(github.ref, ''refs/tags/'')'
+        if: matrix.config.target == 's390x-unknown-linux-gnu' && inputs.release == true
         run: |-
           cd target/s390x-unknown-linux-gnu/release
           zip -r dprint-plugin-exec-s390x-unknown-linux-gnu.zip dprint-plugin-exec
           echo "ZIP_CHECKSUM=$(shasum -a 256 dprint-plugin-exec-s390x-unknown-linux-gnu.zip | awk '{print $1}')" >> "$GITHUB_OUTPUT"
       - name: Pre-release (x86_64-unknown-freebsd)
         id: pre_release_x86_64_unknown_freebsd
-        if: 'matrix.config.target == ''x86_64-unknown-freebsd'' && startsWith(github.ref, ''refs/tags/'')'
+        if: matrix.config.target == 'x86_64-unknown-freebsd' && inputs.release == true
         run: |-
           cd target/x86_64-unknown-freebsd/release
           zip -r dprint-plugin-exec-x86_64-unknown-freebsd.zip dprint-plugin-exec
           echo "ZIP_CHECKSUM=$(shasum -a 256 dprint-plugin-exec-x86_64-unknown-freebsd.zip | awk '{print $1}')" >> "$GITHUB_OUTPUT"
       - name: Pre-release (aarch64-unknown-freebsd)
         id: pre_release_aarch64_unknown_freebsd
-        if: 'matrix.config.target == ''aarch64-unknown-freebsd'' && startsWith(github.ref, ''refs/tags/'')'
+        if: matrix.config.target == 'aarch64-unknown-freebsd' && inputs.release == true
         run: |-
           cd target/aarch64-unknown-freebsd/release
           zip -r dprint-plugin-exec-aarch64-unknown-freebsd.zip dprint-plugin-exec
           echo "ZIP_CHECKSUM=$(shasum -a 256 dprint-plugin-exec-aarch64-unknown-freebsd.zip | awk '{print $1}')" >> "$GITHUB_OUTPUT"
       - name: Upload artifacts (x86_64-apple-darwin)
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        if: 'matrix.config.target == ''x86_64-apple-darwin'' && startsWith(github.ref, ''refs/tags/'')'
+        if: matrix.config.target == 'x86_64-apple-darwin' && inputs.release == true
         with:
           name: x86_64-apple-darwin-artifacts
           path: target/x86_64-apple-darwin/release/dprint-plugin-exec-x86_64-apple-darwin.zip
       - name: Upload artifacts (aarch64-apple-darwin)
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        if: 'matrix.config.target == ''aarch64-apple-darwin'' && startsWith(github.ref, ''refs/tags/'')'
+        if: matrix.config.target == 'aarch64-apple-darwin' && inputs.release == true
         with:
           name: aarch64-apple-darwin-artifacts
           path: target/aarch64-apple-darwin/release/dprint-plugin-exec-aarch64-apple-darwin.zip
       - name: Upload artifacts (x86_64-pc-windows-msvc)
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        if: 'matrix.config.target == ''x86_64-pc-windows-msvc'' && startsWith(github.ref, ''refs/tags/'')'
+        if: matrix.config.target == 'x86_64-pc-windows-msvc' && inputs.release == true
         with:
           name: x86_64-pc-windows-msvc-artifacts
           path: target/x86_64-pc-windows-msvc/release/dprint-plugin-exec-x86_64-pc-windows-msvc.zip
       - name: Upload artifacts (aarch64-pc-windows-msvc)
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        if: 'matrix.config.target == ''aarch64-pc-windows-msvc'' && startsWith(github.ref, ''refs/tags/'')'
+        if: matrix.config.target == 'aarch64-pc-windows-msvc' && inputs.release == true
         with:
           name: aarch64-pc-windows-msvc-artifacts
           path: target/aarch64-pc-windows-msvc/release/dprint-plugin-exec-aarch64-pc-windows-msvc.zip
       - name: Upload artifacts (x86_64-unknown-linux-gnu)
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        if: 'matrix.config.target == ''x86_64-unknown-linux-gnu'' && startsWith(github.ref, ''refs/tags/'')'
+        if: matrix.config.target == 'x86_64-unknown-linux-gnu' && inputs.release == true
         with:
           name: x86_64-unknown-linux-gnu-artifacts
           path: target/x86_64-unknown-linux-gnu/release/dprint-plugin-exec-x86_64-unknown-linux-gnu.zip
       - name: Upload artifacts (x86_64-unknown-linux-musl)
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        if: 'matrix.config.target == ''x86_64-unknown-linux-musl'' && startsWith(github.ref, ''refs/tags/'')'
+        if: matrix.config.target == 'x86_64-unknown-linux-musl' && inputs.release == true
         with:
           name: x86_64-unknown-linux-musl-artifacts
           path: target/x86_64-unknown-linux-musl/release/dprint-plugin-exec-x86_64-unknown-linux-musl.zip
       - name: Upload artifacts (aarch64-unknown-linux-gnu)
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        if: 'matrix.config.target == ''aarch64-unknown-linux-gnu'' && startsWith(github.ref, ''refs/tags/'')'
+        if: matrix.config.target == 'aarch64-unknown-linux-gnu' && inputs.release == true
         with:
           name: aarch64-unknown-linux-gnu-artifacts
           path: target/aarch64-unknown-linux-gnu/release/dprint-plugin-exec-aarch64-unknown-linux-gnu.zip
       - name: Upload artifacts (aarch64-unknown-linux-musl)
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        if: 'matrix.config.target == ''aarch64-unknown-linux-musl'' && startsWith(github.ref, ''refs/tags/'')'
+        if: matrix.config.target == 'aarch64-unknown-linux-musl' && inputs.release == true
         with:
           name: aarch64-unknown-linux-musl-artifacts
           path: target/aarch64-unknown-linux-musl/release/dprint-plugin-exec-aarch64-unknown-linux-musl.zip
       - name: Upload artifacts (riscv64gc-unknown-linux-gnu)
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        if: 'matrix.config.target == ''riscv64gc-unknown-linux-gnu'' && startsWith(github.ref, ''refs/tags/'')'
+        if: matrix.config.target == 'riscv64gc-unknown-linux-gnu' && inputs.release == true
         with:
           name: riscv64gc-unknown-linux-gnu-artifacts
           path: target/riscv64gc-unknown-linux-gnu/release/dprint-plugin-exec-riscv64gc-unknown-linux-gnu.zip
       - name: Upload artifacts (riscv64gc-unknown-linux-musl)
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        if: 'matrix.config.target == ''riscv64gc-unknown-linux-musl'' && startsWith(github.ref, ''refs/tags/'')'
+        if: matrix.config.target == 'riscv64gc-unknown-linux-musl' && inputs.release == true
         with:
           name: riscv64gc-unknown-linux-musl-artifacts
           path: target/riscv64gc-unknown-linux-musl/release/dprint-plugin-exec-riscv64gc-unknown-linux-musl.zip
       - name: Upload artifacts (loongarch64-unknown-linux-gnu)
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        if: 'matrix.config.target == ''loongarch64-unknown-linux-gnu'' && startsWith(github.ref, ''refs/tags/'')'
+        if: matrix.config.target == 'loongarch64-unknown-linux-gnu' && inputs.release == true
         with:
           name: loongarch64-unknown-linux-gnu-artifacts
           path: target/loongarch64-unknown-linux-gnu/release/dprint-plugin-exec-loongarch64-unknown-linux-gnu.zip
       - name: Upload artifacts (loongarch64-unknown-linux-musl)
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        if: 'matrix.config.target == ''loongarch64-unknown-linux-musl'' && startsWith(github.ref, ''refs/tags/'')'
+        if: matrix.config.target == 'loongarch64-unknown-linux-musl' && inputs.release == true
         with:
           name: loongarch64-unknown-linux-musl-artifacts
           path: target/loongarch64-unknown-linux-musl/release/dprint-plugin-exec-loongarch64-unknown-linux-musl.zip
       - name: Upload artifacts (powerpc64le-unknown-linux-gnu)
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        if: 'matrix.config.target == ''powerpc64le-unknown-linux-gnu'' && startsWith(github.ref, ''refs/tags/'')'
+        if: matrix.config.target == 'powerpc64le-unknown-linux-gnu' && inputs.release == true
         with:
           name: powerpc64le-unknown-linux-gnu-artifacts
           path: target/powerpc64le-unknown-linux-gnu/release/dprint-plugin-exec-powerpc64le-unknown-linux-gnu.zip
       - name: Upload artifacts (powerpc64le-unknown-linux-musl)
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        if: 'matrix.config.target == ''powerpc64le-unknown-linux-musl'' && startsWith(github.ref, ''refs/tags/'')'
+        if: matrix.config.target == 'powerpc64le-unknown-linux-musl' && inputs.release == true
         with:
           name: powerpc64le-unknown-linux-musl-artifacts
           path: target/powerpc64le-unknown-linux-musl/release/dprint-plugin-exec-powerpc64le-unknown-linux-musl.zip
       - name: Upload artifacts (aarch64-linux-android)
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        if: 'matrix.config.target == ''aarch64-linux-android'' && startsWith(github.ref, ''refs/tags/'')'
+        if: matrix.config.target == 'aarch64-linux-android' && inputs.release == true
         with:
           name: aarch64-linux-android-artifacts
           path: target/aarch64-linux-android/release/dprint-plugin-exec-aarch64-linux-android.zip
       - name: Upload artifacts (x86_64-linux-android)
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        if: 'matrix.config.target == ''x86_64-linux-android'' && startsWith(github.ref, ''refs/tags/'')'
+        if: matrix.config.target == 'x86_64-linux-android' && inputs.release == true
         with:
           name: x86_64-linux-android-artifacts
           path: target/x86_64-linux-android/release/dprint-plugin-exec-x86_64-linux-android.zip
       - name: Upload artifacts (s390x-unknown-linux-gnu)
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        if: 'matrix.config.target == ''s390x-unknown-linux-gnu'' && startsWith(github.ref, ''refs/tags/'')'
+        if: matrix.config.target == 's390x-unknown-linux-gnu' && inputs.release == true
         with:
           name: s390x-unknown-linux-gnu-artifacts
           path: target/s390x-unknown-linux-gnu/release/dprint-plugin-exec-s390x-unknown-linux-gnu.zip
       - name: Upload artifacts (x86_64-unknown-freebsd)
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        if: 'matrix.config.target == ''x86_64-unknown-freebsd'' && startsWith(github.ref, ''refs/tags/'')'
+        if: matrix.config.target == 'x86_64-unknown-freebsd' && inputs.release == true
         with:
           name: x86_64-unknown-freebsd-artifacts
           path: target/x86_64-unknown-freebsd/release/dprint-plugin-exec-x86_64-unknown-freebsd.zip
       - name: Upload artifacts (aarch64-unknown-freebsd)
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        if: 'matrix.config.target == ''aarch64-unknown-freebsd'' && startsWith(github.ref, ''refs/tags/'')'
+        if: matrix.config.target == 'aarch64-unknown-freebsd' && inputs.release == true
         with:
           name: aarch64-unknown-freebsd-artifacts
           path: target/aarch64-unknown-freebsd/release/dprint-plugin-exec-aarch64-unknown-freebsd.zip
@@ -399,21 +441,23 @@ jobs:
     name: draft_release
     needs:
       - build
-    if: 'startsWith(github.ref, ''refs/tags/'')'
+    if: inputs.release == true
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      id-token: write
+    timeout-minutes: 35
     steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          ref: '${{ inputs.ref }}'
+          fetch-depth: 0
+          persist-credentials: false
       - name: Download artifacts
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-      - uses: denoland/setup-deno@667a34cdef165d8d2b2e98dde39547c9daac7282 # v2
-      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6
         with:
-          node-version: 24.x
-          registry-url: 'https://registry.npmjs.org'
+          pattern: '*-artifacts'
+      - uses: denoland/setup-deno@667a34cdef165d8d2b2e98dde39547c9daac7282 # v2
       - name: Move downloaded artifacts to root directory
         run: |-
           mv x86_64-apple-darwin-artifacts/dprint-plugin-exec-x86_64-apple-darwin.zip .
@@ -458,22 +502,28 @@ jobs:
           echo "dprint-plugin-exec-aarch64-unknown-freebsd.zip: ${{ needs.build.outputs.ZIP_CHECKSUM_AARCH64_UNKNOWN_FREEBSD }}"
       - name: Create plugin file
         run: deno run --minimum-dependency-age=0 --allow-read=. --allow-write=. scripts/create_plugin_file.ts
-      - name: Get tag version
-        id: get_tag_version
-        run: 'echo "TAG_VERSION=${GITHUB_REF/refs\/tags\//}" >> "$GITHUB_OUTPUT"'
       - name: Update Config Schema
         run: |-
           # set the version of the config schema and add the overview of the plugin's page on dprint.dev
-          deno run -A --minimum-dependency-age=0 jsr:@dprint/automation@0.16.0/tasks/release-schema deployment/schema.json ${{ steps.get_tag_version.outputs.TAG_VERSION }} --npm @dprint/exec
-      - name: Build npm packages
-        run: deno run --minimum-dependency-age=0 -A scripts/create_npm_packages.ts
+          deno run -A --minimum-dependency-age=0 jsr:@dprint/automation@0.16.0/tasks/release-schema deployment/schema.json ${{ inputs.version }} --npm @dprint/exec
       - name: Create release notes
-        run: 'deno run -A ./scripts/generate_release_notes.ts ${{ steps.get_tag_version.outputs.TAG_VERSION }} > ${{ github.workspace }}-CHANGELOG.txt'
-      - name: Release
+        run: 'deno run -A ./scripts/generate_release_notes.ts > ${{ github.workspace }}-CHANGELOG.txt'
+      - name: Delete previous draft release
         env:
           GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+          VERSION: '${{ inputs.version }}'
         run: |-
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" \
+          is_draft="$(gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || true)"
+          if [ "$is_draft" = "true" ]; then
+            gh release delete "$VERSION" --repo "$GITHUB_REPOSITORY" --yes
+          fi
+      - name: Draft release
+        env:
+          GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+          VERSION: '${{ inputs.version }}'
+          RELEASE_SHA: '${{ inputs.ref }}'
+        run: |-
+          gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --draft --target "$RELEASE_SHA" --title "$VERSION" \
             --notes-file ${{ github.workspace }}-CHANGELOG.txt \
             dprint-plugin-exec-x86_64-apple-darwin.zip \
             dprint-plugin-exec-aarch64-apple-darwin.zip \
@@ -496,5 +546,3 @@ jobs:
             dprint-plugin-exec-aarch64-unknown-freebsd.zip \
             plugin.json \
             deployment/schema.json
-      - name: Publish npm packages
-        run: deno run -A scripts/publish_npm_packages.ts

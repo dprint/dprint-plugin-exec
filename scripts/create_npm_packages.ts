@@ -28,14 +28,19 @@ const platforms: processPlugin.Platform[] = [
   "windows-aarch64",
 ];
 
+const zipsDirArg = parseZipsDir(Deno.args);
 const rootDir = $.path(import.meta.dirname!).join("..");
+const zipsRoot = zipsDirArg != null ? $.path(zipsDirArg).resolve() : rootDir;
+const outRoot = rootDir.join(outDir);
+const extractRoot = rootDir.join(extractDir);
 const version = new CargoToml(rootDir.join("Cargo.toml")).version();
 
-const extractRoot = rootDir.join(extractDir);
+await removeIfExists(outRoot.toString());
+await removeIfExists(extractRoot.toString());
 extractRoot.mkdirSync({ recursive: true });
 
 const platformInputs = await Promise.all(platforms.map(async (platform) => {
-  const zipPath = rootDir.join(
+  const zipPath = zipsRoot.join(
     processPlugin.getStandardZipFileName(pluginName, platform),
   );
   const platformDir = extractRoot.join(platform);
@@ -52,7 +57,7 @@ const result = await processPlugin.createDprintOrgNpmPackages({
   pluginName,
   mainPackageName,
   version,
-  outDir: rootDir.join(outDir).toString(),
+  outDir: outRoot.toString(),
   platforms: platformInputs,
   packageJsonExtra: {
     description: "Execute a CLI as a dprint plugin to format code.",
@@ -65,21 +70,37 @@ const result = await processPlugin.createDprintOrgNpmPackages({
   },
 });
 
-// hash the main tarball so the release-notes step can embed it in the
-// `npm:@dprint/exec@<version>/plugin.json@<hash>` reference users paste
-// into dprint.json. This is the hash dprint verifies before extracting.
+// hash the main tarball so callers can inspect the exact bytes dprint verifies
 const mainPackageChecksum = await getChecksum(await Deno.readFile(result.mainPackageTarball));
 
-// emit a manifest so publish_npm_packages.ts knows the order and which
-// tarballs to publish without having to re-derive it from the directory.
+// store filenames relative to npm-dist so the manifest stays portable across
+// jobs and runners when npm-dist is passed via workflow artifacts
+const subPackages = await Promise.all(
+  result.subPackageDirs.map(async (dir, i) => {
+    const pkgJson = JSON.parse(await Deno.readTextFile(`${dir}/package.json`)) as {
+      name: string;
+    };
+    return {
+      name: pkgJson.name,
+      tarball: $.path(result.subPackageTarballs[i]).basename(),
+    };
+  }),
+);
+const mainPackage = {
+  name: mainPackageName,
+  tarball: $.path(result.mainPackageTarball).basename(),
+};
+
+// emit a manifest so publish_npm_packages.ts knows the order, package names,
+// and tarballs to publish without having to re-derive them from the directory.
 await Deno.writeTextFile(
-  rootDir.join(outDir, "publish-manifest.json").toString(),
+  outRoot.join("publish-manifest.json").toString(),
   JSON.stringify(
     {
       mainPackageName,
       version,
-      subPackageTarballs: result.subPackageTarballs,
-      mainPackageTarball: result.mainPackageTarball,
+      subPackages,
+      mainPackage,
       mainPackageChecksum,
     },
     undefined,
@@ -91,4 +112,31 @@ console.log("Main package tarball:", result.mainPackageTarball);
 console.log("Sub-package tarballs:");
 for (const tgz of result.subPackageTarballs) {
   console.log("  " + tgz);
+}
+
+function parseZipsDir(args: string[]): string | undefined {
+  let zipsDir: string | undefined;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--zips-dir") {
+      const value = args[++i];
+      if (value == null) {
+        throw new Error("Expected a directory path after --zips-dir.");
+      }
+      zipsDir = value;
+    } else {
+      throw new Error(`Unexpected argument: ${arg}`);
+    }
+  }
+  return zipsDir;
+}
+
+async function removeIfExists(path: string) {
+  try {
+    await Deno.remove(path, { recursive: true });
+  } catch (err) {
+    if (!(err instanceof Deno.errors.NotFound)) {
+      throw err;
+    }
+  }
 }

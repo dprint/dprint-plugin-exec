@@ -21,7 +21,7 @@ interface ProfileData {
   target: string;
   cross?: boolean;
   runTests?: boolean;
-  /** Also build this target on PRs. Every other target only builds on main and tags. */
+  /** Also build this target on PRs. Every other target only builds on main, releases, and PRs with the full CI label. */
   runOnPr?: boolean;
   /**
    * Build by running cargo directly inside this Docker image. Used for targets
@@ -139,6 +139,19 @@ const profiles = profileDataItems.map((profile) => {
   };
 });
 
+// set when the release workflow (publish.ts) calls this workflow to build and
+// test the release commit before anything is tagged or published
+const isRelease = expr("inputs.release").equals(true);
+const isNotRelease = isRelease.not();
+// the commit to build, which for a release is the version bump commit pushed
+// after the release workflow started. Empty otherwise, which checks out the
+// commit that triggered the run.
+const checkoutRef = expr("inputs.ref");
+const releaseVersion = expr("inputs.version");
+// adding this label to a PR runs everything that runs on main
+const fullCiLabel = "ci:full";
+const isFullCi = conditions.isPr().not().or(conditions.hasPrLabel(fullCiLabel));
+
 const matrixConfigs = profiles.map((profile) => ({
   os: profile.os,
   run_tests: (profile.runTests ?? false).toString(),
@@ -158,9 +171,9 @@ const prMatrixConfigs = matrixConfigs.filter((_, i) => profiles[i].runOnPr);
 const matrix = defineMatrix({
   // only build the main windows, linux, and mac targets on PRs to keep them fast
   config: fromJSON(
-    conditions.isEvent("pull_request")
-      .then(JSON.stringify(prMatrixConfigs))
-      .else(JSON.stringify(matrixConfigs)),
+    isFullCi
+      .then(JSON.stringify(matrixConfigs))
+      .else(JSON.stringify(prMatrixConfigs)),
   ),
 });
 
@@ -170,8 +183,6 @@ const cross = expr("matrix.config.cross");
 const muslImage = expr("matrix.config.musl_image");
 const runTests = expr("matrix.config.run_tests");
 
-const isTag = conditions.isTag();
-const isNotTag = isTag.not();
 const isCross = cross.equals("true");
 const isNotCross = cross.notEquals("true");
 const isMuslImage = muslImage.notEquals("");
@@ -213,7 +224,7 @@ const preReleaseSteps = profiles.map((profile) => {
   return step({
     id: `pre_release_${profile.target.replaceAll("-", "_")}`,
     name: `Pre-release (${profile.target})`,
-    if: target.equals(profile.target).and(isTag),
+    if: target.equals(profile.target).and(isRelease),
     outputs: ["ZIP_CHECKSUM"],
     run: getRunSteps(),
   });
@@ -222,6 +233,8 @@ const preReleaseSteps = profiles.map((profile) => {
 const buildJob = job("build", {
   name: target,
   runsOn: os,
+  timeoutMinutes: 60,
+  permissions: { contents: "read" },
   strategy: { matrix },
   outputs: Object.fromEntries(
     profiles.map((profile, i) => [
@@ -242,11 +255,15 @@ const buildJob = job("build", {
         "git config --global core.eol lf",
       ],
     },
-    { uses: "actions/checkout@v6" },
+    {
+      name: "Checkout",
+      uses: "actions/checkout@v6",
+      with: { ref: checkoutRef, "persist-credentials": false },
+    },
     { uses: "dsherret/rust-toolchain-file@v1" },
     {
       name: "Cache cargo",
-      if: isNotTag,
+      if: isNotRelease,
       uses: "Swatinem/rust-cache@v2",
       with: { key: target },
     },
@@ -317,29 +334,29 @@ const buildJob = job("build", {
     },
     {
       name: "Build (Debug)",
-      if: isNotCross.and(isNotMuslImage).and(isNotTag),
+      if: isNotCross.and(isNotMuslImage).and(isNotRelease),
       run:
         "${{matrix.config.cargo}} build --locked --all-targets --target ${{matrix.config.cargo_target}}",
     },
     {
       name: "Check glibc requirement (Debug)",
-      if: isZigbuild.and(isNotTag),
+      if: isZigbuild.and(isNotRelease),
       run: glibcCheckRun("debug"),
     },
     {
       name: "Build release",
-      if: isNotCross.and(isNotMuslImage).and(isTag),
+      if: isNotCross.and(isNotMuslImage).and(isRelease),
       run:
         "${{matrix.config.cargo}} build --locked --all-targets --target ${{matrix.config.cargo_target}} --release",
     },
     {
       name: "Build cross (Debug)",
-      if: isCross.and(isNotTag),
+      if: isCross.and(isNotRelease),
       run: "cross build --locked --target ${{matrix.config.target}}",
     },
     {
       name: "Build cross (Release)",
-      if: isCross.and(isTag),
+      if: isCross.and(isRelease),
       run: "cross build --locked --target ${{matrix.config.target}} --release",
     },
     {
@@ -351,7 +368,7 @@ const buildJob = job("build", {
       // the target's std (only the image's default toolchain has it baked in).
       // The output is chown'd back so later steps can read and zip it.
       name: "Build musl image (Debug)",
-      if: isMuslImage.and(isNotTag),
+      if: isMuslImage.and(isNotRelease),
       run: [
         `docker run --rm -v "$GITHUB_WORKSPACE":/home/rust/src -w /home/rust/src \${{matrix.config.musl_image}} bash -c "rustup target add \${{matrix.config.target}} && cargo build --locked --target \${{matrix.config.target}}"`,
         `sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE/target"`,
@@ -359,7 +376,7 @@ const buildJob = job("build", {
     },
     {
       name: "Build musl image (Release)",
-      if: isMuslImage.and(isTag),
+      if: isMuslImage.and(isRelease),
       run: [
         `docker run --rm -v "$GITHUB_WORKSPACE":/home/rust/src -w /home/rust/src \${{matrix.config.musl_image}} bash -c "rustup target add \${{matrix.config.target}} && cargo build --locked --target \${{matrix.config.target}} --release"`,
         `sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE/target"`,
@@ -367,26 +384,27 @@ const buildJob = job("build", {
     },
     {
       name: "Lint",
-      if: isNotTag.and(target.equals("x86_64-unknown-linux-gnu")),
+      if: target.equals("x86_64-unknown-linux-gnu"),
       run: "cargo clippy",
     },
     {
       name: "Lint workflow generation",
-      if: isNotTag.and(target.equals("x86_64-unknown-linux-gnu")),
+      if: target.equals("x86_64-unknown-linux-gnu"),
       run: [
         "./.github/workflows/ci.ts --lint",
+        "./.github/workflows/publish.ts --lint",
         "./.github/workflows/release.ts --lint",
       ],
     },
     {
       name: "Test (Debug)",
-      if: runTests.equals("true").and(isNotTag),
+      if: runTests.equals("true").and(isNotRelease),
       run:
         "${{matrix.config.cargo}} test --locked --target ${{matrix.config.cargo_target}} --all-features",
     },
     {
       name: "Test (Release)",
-      if: runTests.equals("true").and(isTag),
+      if: runTests.equals("true").and(isRelease),
       run:
         "${{matrix.config.cargo}} test --locked --target ${{matrix.config.cargo_target}} --all-features --release",
     },
@@ -394,12 +412,12 @@ const buildJob = job("build", {
       // runs after the tests so this checks the exact binary that gets zipped,
       // even if a test step rebuilds it
       name: "Check glibc requirement (Release)",
-      if: isZigbuild.and(isTag),
+      if: isZigbuild.and(isRelease),
       run: glibcCheckRun("release"),
     },
     {
       name: "Sign and notarize (macOS)",
-      if: isMac.and(isTag),
+      if: isMac.and(isRelease),
       env: {
         APPLE_CERTIFICATE_BASE64: expr("secrets.APPLE_CERTIFICATE_BASE64"),
         APPLE_CERTIFICATE_PASSWORD: expr("secrets.APPLE_CERTIFICATE_PASSWORD"),
@@ -413,7 +431,7 @@ const buildJob = job("build", {
     ...preReleaseSteps,
     ...profiles.map((profile) => ({
       name: `Upload artifacts (${profile.target})`,
-      if: target.equals(profile.target).and(isTag),
+      if: target.equals(profile.target).and(isRelease),
       uses: "actions/upload-artifact@v7",
       with: {
         name: profile.artifactsName,
@@ -423,31 +441,26 @@ const buildJob = job("build", {
   ],
 });
 
-const getTagVersion = step({
-  id: "get_tag_version",
-  name: "Get tag version",
-  run: "echo \"TAG_VERSION=${GITHUB_REF/refs\\/tags\\//}\" >> \"$GITHUB_OUTPUT\"",
-  outputs: ["TAG_VERSION"],
-});
-
 const draftReleaseJob = job("draft_release", {
   name: "draft_release",
-  if: isTag,
+  if: isRelease,
   needs: [buildJob],
   runsOn: "ubuntu-latest",
-  // id-token: write is required for npm --provenance
-  permissions: { contents: "write", "id-token": "write" },
+  timeoutMinutes: 35,
+  permissions: { contents: "write" },
   steps: [
-    { name: "Checkout", uses: "actions/checkout@v6" },
-    { name: "Download artifacts", uses: "actions/download-artifact@v8" },
-    { uses: "denoland/setup-deno@v2" },
     {
-      uses: "actions/setup-node@v6",
-      with: {
-        "node-version": "24.x",
-        "registry-url": "https://registry.npmjs.org",
-      },
+      // full history so the release notes script can reach the previous tag
+      name: "Checkout",
+      uses: "actions/checkout@v6",
+      with: { ref: checkoutRef, "fetch-depth": 0, "persist-credentials": false },
     },
+    {
+      name: "Download artifacts",
+      uses: "actions/download-artifact@v8",
+      with: { pattern: "*-artifacts" },
+    },
+    { uses: "denoland/setup-deno@v2" },
     {
       name: "Move downloaded artifacts to root directory",
       run: profiles.map((profile) => `mv ${profile.artifactsName}/${profile.zipFileName} .`),
@@ -463,38 +476,50 @@ const draftReleaseJob = job("draft_release", {
       run:
         "deno run --minimum-dependency-age=0 --allow-read=. --allow-write=. scripts/create_plugin_file.ts",
     },
-    getTagVersion,
     {
       name: "Update Config Schema",
       run: [
         "# set the version of the config schema and add the overview of the plugin's page on dprint.dev",
-        `deno run -A --minimum-dependency-age=0 jsr:@dprint/automation@0.16.0/tasks/release-schema deployment/schema.json ${getTagVersion.outputs.TAG_VERSION} --npm @dprint/exec`,
+        `deno run -A --minimum-dependency-age=0 jsr:@dprint/automation@0.16.0/tasks/release-schema deployment/schema.json ${releaseVersion} --npm @dprint/exec`,
       ],
-    },
-    {
-      name: "Build npm packages",
-      run: "deno run --minimum-dependency-age=0 -A scripts/create_npm_packages.ts",
     },
     {
       name: "Create release notes",
       run:
-        `deno run -A ./scripts/generate_release_notes.ts ${getTagVersion.outputs.TAG_VERSION} > \${{ github.workspace }}-CHANGELOG.txt`,
+        "deno run -A ./scripts/generate_release_notes.ts > ${{ github.workspace }}-CHANGELOG.txt",
     },
     {
-      name: "Release",
-      // gh uploads the assets to a draft and then publishes it, which immutable releases require
-      env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" },
+      // a draft left over from an earlier attempt at releasing this version
+      // would otherwise stick around next to the new one
+      name: "Delete previous draft release",
+      env: {
+        GH_TOKEN: expr("secrets.GITHUB_TOKEN"),
+        VERSION: releaseVersion,
+      },
       run: [
-        `gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME"`,
+        `is_draft="$(gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || true)"`,
+        `if [ "$is_draft" = "true" ]; then`,
+        `  gh release delete "$VERSION" --repo "$GITHUB_REPOSITORY" --yes`,
+        `fi`,
+      ],
+    },
+    {
+      // the tag doesn't exist yet. Publishing the draft at the end of the
+      // release workflow creates it on this commit, and uploading to a draft
+      // first is also what immutable releases require.
+      name: "Draft release",
+      env: {
+        GH_TOKEN: expr("secrets.GITHUB_TOKEN"),
+        VERSION: releaseVersion,
+        RELEASE_SHA: checkoutRef,
+      },
+      run: [
+        `gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --draft --target "$RELEASE_SHA" --title "$VERSION"`,
         "--notes-file ${{ github.workspace }}-CHANGELOG.txt",
         ...profiles.map((profile) => profile.zipFileName),
         "plugin.json",
         "deployment/schema.json",
       ].join(" \\\n  "),
-    },
-    {
-      name: "Publish npm packages",
-      run: "deno run -A scripts/publish_npm_packages.ts",
     },
   ],
 });
@@ -502,9 +527,48 @@ const draftReleaseJob = job("draft_release", {
 workflow({
   name: "CI",
   on: {
-    pull_request: { branches: ["main"] },
-    push: { branches: ["main"], tags: ["*"] },
+    pull_request: {
+      branches: ["main"],
+      // labeled so that adding the full CI label starts a run
+      types: ["opened", "synchronize", "reopened", "labeled"],
+    },
+    push: { branches: ["main"] },
+    // called by the release workflow (publish.ts)
+    workflow_call: {
+      inputs: {
+        release: {
+          type: "boolean",
+          description: "Build the release artifacts and draft the GitHub release",
+          default: false,
+        },
+        ref: { type: "string", description: "Commit to build", default: "" },
+        version: { type: "string", description: "Version being released", default: "" },
+      },
+      secrets: {
+        APPLE_CERTIFICATE_BASE64: {
+          description: "Base64-encoded Developer ID Application .p12 certificate",
+          required: true,
+        },
+        APPLE_CERTIFICATE_PASSWORD: {
+          description: "Password for the Developer ID Application .p12 certificate",
+          required: true,
+        },
+        APPLE_API_KEY_BASE64: {
+          description: "Base64-encoded App Store Connect API .p8 private key",
+          required: true,
+        },
+        APPLE_API_KEY_ID: {
+          description: "App Store Connect API key ID",
+          required: true,
+        },
+        APPLE_API_ISSUER_ID: {
+          description: "App Store Connect API issuer ID",
+          required: true,
+        },
+      },
+    },
   },
+  permissions: {},
   concurrency: {
     // https://stackoverflow.com/a/72408109/188246
     group: "${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}",

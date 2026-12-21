@@ -11,7 +11,7 @@ interface PublishManifest {
   mainPackage: PackageEntry;
 }
 
-const distDir = $.path(import.meta.dirname!).join("../npm-dist");
+const distDir = $.path(import.meta.dirname!).join("../npm-dist").resolve();
 const manifest = JSON.parse(
   await distDir.join("publish-manifest.json").readText(),
 ) as PublishManifest;

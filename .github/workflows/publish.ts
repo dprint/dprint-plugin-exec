@@ -179,11 +179,18 @@ log: { type: stdout, format: pretty, level: warn }
 HEREDOC`,
     },
     {
+      // install separately so package download/extraction (slow on Windows)
+      // doesn't eat into the startup readiness timeout
+      name: "Install Verdaccio",
+      run: "npm install --global verdaccio@6",
+    },
+    {
       name: "Start Verdaccio",
-      run: `npx verdaccio@6 \\
-  --config "${expr("runner.temp")}/verdaccio/config.yaml" --listen 4873 &
+      run: `verdaccio \\
+  --config "${expr("runner.temp")}/verdaccio/config.yaml" --listen 4873 \\
+  > "${expr("runner.temp")}/verdaccio/verdaccio.log" 2>&1 &
 ready=false
-for i in $(seq 1 30); do
+for i in $(seq 1 60); do
   if curl -s http://localhost:4873/-/ping > /dev/null 2>&1; then
     echo "Verdaccio is ready"
     ready=true
@@ -193,6 +200,7 @@ for i in $(seq 1 30); do
 done
 if [ "$ready" != "true" ]; then
   echo "::error::Verdaccio failed to start"
+  cat "${expr("runner.temp")}/verdaccio/verdaccio.log" || true
   exit 1
 fi`,
     },
@@ -208,7 +216,8 @@ fi`,
       run: [
         `node -e 'const m = require("./npm-dist/publish-manifest.json"); for (const p of [...m.subPackages, m.mainPackage]) console.log(p.tarball);' | tr -d '\\r' | while IFS= read -r tgz; do`,
         `  echo "Publishing $tgz to Verdaccio..."`,
-        `  npm publish --registry http://localhost:4873/ "npm-dist/$tgz"`,
+        // leading "./" prevents npm from treating "npm-dist/<file>" as a GitHub repo shorthand
+        `  npm publish --registry http://localhost:4873/ "./npm-dist/$tgz"`,
         `done`,
       ],
     },

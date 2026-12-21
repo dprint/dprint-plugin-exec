@@ -141,12 +141,15 @@ jobs:
           max_body_size: 200mb
           log: { type: stdout, format: pretty, level: warn }
           HEREDOC
+      - name: Install Verdaccio
+        run: npm install --global verdaccio@6
       - name: Start Verdaccio
         run: |-
-          npx verdaccio@6 \
-            --config "${{ runner.temp }}/verdaccio/config.yaml" --listen 4873 &
+          verdaccio \
+            --config "${{ runner.temp }}/verdaccio/config.yaml" --listen 4873 \
+            > "${{ runner.temp }}/verdaccio/verdaccio.log" 2>&1 &
           ready=false
-          for i in $(seq 1 30); do
+          for i in $(seq 1 60); do
             if curl -s http://localhost:4873/-/ping > /dev/null 2>&1; then
               echo "Verdaccio is ready"
               ready=true
@@ -156,6 +159,7 @@ jobs:
           done
           if [ "$ready" != "true" ]; then
             echo "::error::Verdaccio failed to start"
+            cat "${{ runner.temp }}/verdaccio/verdaccio.log" || true
             exit 1
           fi
       - name: Configure npm to use Verdaccio
@@ -166,7 +170,7 @@ jobs:
         run: |-
           node -e 'const m = require("./npm-dist/publish-manifest.json"); for (const p of [...m.subPackages, m.mainPackage]) console.log(p.tarball);' | tr -d '\r' | while IFS= read -r tgz; do
             echo "Publishing $tgz to Verdaccio..."
-            npm publish --registry http://localhost:4873/ "npm-dist/$tgz"
+            npm publish --registry http://localhost:4873/ "./npm-dist/$tgz"
           done
       - name: Test npm install @dprint/exec
         env:

@@ -178,6 +178,7 @@ const isMuslImage = muslImage.notEquals("");
 const isNotMuslImage = muslImage.equals("");
 const zigbuildGlibc = expr("matrix.config.zigbuild_glibc");
 const isZigbuild = zigbuildGlibc.notEquals("");
+const isMac = os.equals(OperatingSystem.MacArm).or(os.equals(OperatingSystem.Macx86));
 
 // Verifies the binary only requires symbols up to the targeted glibc version
 // so a too-new requirement never makes it into a release (dprint/dprint#796).
@@ -395,6 +396,19 @@ const buildJob = job("build", {
       name: "Check glibc requirement (Release)",
       if: isZigbuild.and(isTag),
       run: glibcCheckRun("release"),
+    },
+    {
+      name: "Sign and notarize (macOS)",
+      if: isMac.and(isTag),
+      env: {
+        APPLE_CERTIFICATE_BASE64: expr("secrets.APPLE_CERTIFICATE_BASE64"),
+        APPLE_CERTIFICATE_PASSWORD: expr("secrets.APPLE_CERTIFICATE_PASSWORD"),
+        APPLE_API_KEY_BASE64: expr("secrets.APPLE_API_KEY_BASE64"),
+        APPLE_API_KEY_ID: expr("secrets.APPLE_API_KEY_ID"),
+        APPLE_API_ISSUER_ID: expr("secrets.APPLE_API_ISSUER_ID"),
+      },
+      run:
+        `./.github/scripts/sign_and_notarize_macos.sh target/${target}/release/dprint-plugin-exec`,
     },
     ...preReleaseSteps,
     ...profiles.map((profile) => ({
